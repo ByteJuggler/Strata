@@ -14176,6 +14176,12 @@ def main() -> int:
             say(f"  The files in {a.gguf_dir} are {FAMILIES[a.family]['title']} {a.model}: using them (no question to answer).")
     if not a.family and not a.yes and FEED_MODELS is None:
         feed_models_setup(getattr(a, "feed", None))    # the signed feed's models, listed after the built-in ones (nothing happens when it has none)
+    # Setting up again: every question defaults to what the installed config (the newest) was set up with, so a rerun
+    # to change one thing (--kv k8v4) does not quietly turn images or the projection off, or drop the network settings.
+    # The command line still wins; a new install gets the usual recommendations.
+    prev = choices_from_config(installed_configs()[0]) if installed_configs() else {}
+    a.host, a.api_key, a.port = a.host or prev.get("host"), a.api_key or prev.get("api_key"), a.port or prev.get("port")
+    port = a.port or port
     fams = menu_families(hip)
     feed_late = [f for f in fams if FAMILIES[f].get("feed")]       # models of the signed feed come last in the list (none: nothing here changes)
     fams = [f for f in fams if f not in feed_late]
@@ -14206,7 +14212,7 @@ def main() -> int:
         if tier_note(ram, low_ram_vram(gpu)) and rec_fam == "swift":
             say("  " + tier_note(ram, low_ram_vram(gpu)))
         family = allf[int(ask("Which model?", [str(i) for i in range(1, len(allf) + 1)],
-                              str(allf.index(rec_fam) + 1), a.yes)) - 1]
+                              str(allf.index(prev["family"] if prev.get("family") in allf else rec_fam) + 1), a.yes)) - 1]
     if family in OWN_PATH_FAMILIES:                    # Qwen3.6: its own engine path, its own steps 2-7
         return install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in HY4_FAMILIES:                         # Hy4-Flash: its own engine program (strata-hy4), its own files, its own steps 2-7
@@ -14337,6 +14343,7 @@ def main() -> int:
     tag = run_tag(a, family, fam, model)               # names of the pack, config and start script (a custom build has its own)
     small = min(x["vram_gb"] for x in chosen)         # each card keeps its layers' KV of the whole context
     rec_ctx = 131072                                   # 128K on every card (owner, 2026-11-01); a card it leaves little room on is warned about below, never lowered
+    kept_ctx = prev.get("context") if prev.get("context") in CONTEXTS else None
     # #406: the RAM rule is part of the recommendation (the smaller of the two), no longer a cap over the user's choice
     rec_ctx = min(rec_ctx, ram_ctx(model, ram, low_ram, a.kv or "int8"))
     if a.context:
@@ -14348,12 +14355,13 @@ def main() -> int:
         for i, c in enumerate(CONTEXTS, 1):
             need_c = ctx_ram_need(model, c, low_ram, a.kv or "int8")
             note = ("   (recommended for your GPU)" if c == rec_ctx else "") + \
+                   ("   (your current setting)" if c == kept_ctx and c != rec_ctx else "") + \
                    ("   (experimental: setup adds rope scaling)" if c > 262144 else "") + \
                    (f"   (needs ~{need_c:.0f} GB RAM, this PC has {ram:.0f}: may run out of memory)"
                     if c > 131072 and need_c is not None and need_c > ram else "")
             say(f"  {i}) {c // 1024}K tokens{note}")
         ctx = CONTEXTS[int(ask("Context?", [str(i) for i in range(1, len(CONTEXTS) + 1)],
-                               str(CONTEXTS.index(rec_ctx) + 1), a.yes)) - 1]
+                               str(CONTEXTS.index(kept_ctx or rec_ctx) + 1), a.yes)) - 1]
     # #406 #364: a context past the RAM rule (an explicit --context, a pick in the list, or the earlier install's) is
     # kept, with what it risks.  It used to become 128K: users ran 256K fine where setup's estimate said no.
     need_gb = ctx_ram_need(model, ctx, low_ram, a.kv or "int8")
@@ -14388,14 +14396,17 @@ def main() -> int:
     _vram_kv = float((gpu or {}).get("vram_gb") or 0.0)
     _is_unsloth_kv = bool(MODELS.get(model, {}).get("budget"))
     _low_vram_kv = (0 < _vram_kv <= 12.5) or (_is_unsloth_kv and ((0 < _vram_kv <= 16.5) or (0 < _vram_kv <= 24.5 and ctx >= 65536)))
-    kv = (a.kv or "int8") if (ctx > 8192 or _low_vram_kv) else (a.kv or "fp16")
+    # a reinstall keeps the installed config's KV choice as the default (an explicit --kv still wins)
+    kv = (a.kv or prev.get("kv") or "int8") if (ctx > 8192 or _low_vram_kv) else (a.kv or "fp16")
     if ctx > 8192 and not a.kv and not a.yes:
+        kvs = ["int8", "q4_0", "k8v4"]
         say()
         say("  KV cache precision (the model's memory of the conversation):")
         say("  1) 8-bit   (recommended: what every published number was measured with)")
         say("  2) 4-bit   half the memory (about 4% faster at 128K), but measurably less precise on long")
         say("             documents; long-context lookups (needle tests) still pass")
-        kv = ["int8", "q4_0"][int(ask("KV cache?", ["1", "2"], "1", a.yes)) - 1]
+        say("  3) hybrid  8-bit K + 4-bit V, in between (816 bytes per cell); its KV cache always stays in VRAM")
+        kv = kvs[int(ask("KV cache?", ["1", "2", "3"], str(kvs.index(kv) + 1), a.yes)) - 1]
     if ctx > 8192:
         ok(f"KV cache: {KV_WORDS.get(kv, kv)}")
     if MODELS[model].get("vision", fam.get("vision")) is False:     # UD-IQ4_XS: images, unlike UD-Q4_K_XL
@@ -14418,9 +14429,11 @@ def main() -> int:
             say("  more on some PCs. --vision gpu if you want pictures in under a second.")
         else:
             say("  download and keeps ~1.4 GB of VRAM free for the image encoder, so text is a few % slower.")
-        # on by default wherever the model can read pictures (the reader by the 24 GB rule)
-        default = "y" if images_default(model, family, ram, gpu) else "n"
-        vision = flash_vision_encoder("yes", gpu) if ask("Do you want images?", ["y", "n"], default, a.yes) == "y" else "none"
+        # on by default wherever the model can read pictures (the reader by the 24 GB rule), or when the installed config had them
+        had = prev.get("vision") not in (None, "none")
+        default = "y" if had or ("vision" not in prev and images_default(model, family, ram, gpu)) else "n"
+        vision = ((prev["vision"] if had else flash_vision_encoder("yes", gpu))
+                  if ask("Do you want images?", ["y", "n"], default, a.yes) == "y" else "none")
     ok("images: " + {"none": "off", "gpu": "on", "cpu": "on (encoder on the CPU)"}[vision])
     if vision != "none" and MODELS[model].get("vision_untested"):
         warn(f"images with {model} are untested: users report them working, but we have not run this file with "
@@ -14476,7 +14489,9 @@ def main() -> int:
             say("  It changes how the model answers: its package describes it as a refusal-direction projection (the")
             say("  model declines far fewer requests). Off unless you choose it; when on, the web app can switch it off")
             say("  per chat. Details: data/experimental-speed-projection/README.md")
-            esp_choice = "on" if ask("Turn on the experimental speed projection?", ["y", "n"], "n", a.yes) == "y" else "off"
+            had = prev.get("esp") not in (None, "off")
+            esp_choice = (prev["esp"] if had else "on") if ask("Turn on the experimental speed projection?", ["y", "n"],
+                                                              "y" if had else "n", a.yes) == "y" else "off"
         if esp_choice.lower() not in ("off", "no", "n", "0"):
             esp = ESP_VECTOR if esp_choice.lower() in ("on", "yes", "y", "1") else Path(esp_choice).expanduser().resolve()
             if not esp.is_file():
