@@ -120,6 +120,10 @@ and their limits. Report what you actually measured and label estimates separate
   IQ2_XS with adaptive cache E4/S24: 48.23 accepted-decode tok/s (median of 5) on a modified, locally built engine (not an official release; source commit and hashes in provenance.json, steps in REPRODUCE.md).
 - [2026-10-12: Radeon 780M (gfx1103), Ryzen 7 8745HS, 60 GB RAM, GTT 50 GiB](bench-results/2026-10-12-community-gfx1103/README.md):
   the gfx1103 port (native dot4, the gfx11 WMMA kernels, the exact speed switches and a calibrated hipBLASLt table), hand-built on ROCm 10.1, Q2_0 + MTP at 32K: prompts 90 tok/s plain, 186 with the table, 277 with the WMMA opt-ins (4K), decode 13.1 -> 14.3 tok/s; zero GPU resets.
+- [2026-10-17: AMD Radeon RX 6900 XT 16 GB (gfx1030), Core i7-5930K without AVX-512, 128 GB DDR4-2400](bench-results/2026-10-17-community-rx-6900-xt/README.md):
+  Strata 0.1.45 prebuilt Windows HIP engine, six models (Flash-Next Q2_0, IQ3_XXS, IQ3_S; Coder IQ1_M; Swift 1.5 IQ2_XS, IQ3_XXS) on one config at 262,144 context
+  (`--kv int8 --kv-resident 20480 --prefill 12288`); the standard `BENCH.bat` suite. Chat decode 33.9-50.2 tok/s, 16K prompts 892-1,126 tok/s.
+  Removing the low-RAM flags `--resident-experts` (Coder) and `--mmap-experts` (Swift IQ2_XS) on 128 GB: decode +30% / +34%, 16K prompts +17% / +42%.
 - [2026-12-04: RTX 3090 24 GB, Ryzen 7 7700X, 93.4 GiB RAM](bench-results/2026-12-04-community-rtx-3090-qwen4-35b-a3b/README.md):
   Strata 0.1.73 source build, Unsloth UD-Q4_K_M Qwen4-35B-A3B (two-shard split, MTP drafter, 262,144-token context);
   decode 143.65 tok/s, first token 0.23 s, prefill 4,078.55/4,414.50 tok/s at 4K/16K, agent-session cache hit 70.67%.
@@ -136,10 +140,6 @@ and their limits. Report what you actually measured and label estimates separate
   profile, so not standard results): sanity 8-11 of 12, every failure a correct value inside a JSON fence. With MTP from
   the files' own draft layer (`qwen4_mtp_rt.py --experts native`, `--spec 3`): IQ2_S 128.9 short-chat / 134.2 agent decode
   tok/s (85.9 / 85.7 without), IQ3_XXS 120.5 / 124.6, at +0.7 GB of VRAM; same text at temperature 0 with MTP on and off.
-- [2026-10-17: AMD Radeon RX 6900 XT 16 GB (gfx1030), Core i7-5930K without AVX-512, 128 GB DDR4-2400](../bench/results/2026-10-17-community-rx-6900-xt/README.md):
-  Strata 0.1.45 prebuilt Windows HIP engine, six models (Flash-Next Q2_0, IQ3_XXS, IQ3_S; Coder IQ1_M; Swift 1.5 IQ2_XS, IQ3_XXS) on one config at 262,144 context
-  (`--kv int8 --kv-resident 20480 --prefill 12288`); the standard `BENCH.bat` suite. Chat decode 33.9-50.2 tok/s, 16K prompts 892-1,126 tok/s.
-  Removing the low-RAM flags `--resident-experts` (Coder) and `--mmap-experts` (Swift IQ2_XS) on 128 GB: decode +30% / +34%, 16K prompts +17% / +42%.
 
 ## Run the standard benchmark
 
