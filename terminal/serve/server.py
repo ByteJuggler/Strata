@@ -284,6 +284,7 @@ from serve.server_parts.engines import (  # noqa: F401  (moved unchanged, file s
     vision_log_tail,
     vision_start_error,
 )
+from serve.server_parts import ram_check  # the RAM check at start (--ram-check)
 from serve.server_parts.http_api import (  # noqa: F401  (moved unchanged, file split)
     BadBody,
     CARD_PENALTIES,
@@ -688,10 +689,13 @@ OPENS_BROWSER = False        # set in main() when the server was started with --
 LOW_VRAM_LINE = re.compile(r"(?P<free>\d+) MiB of VRAM free with everything loaded - LOW: requests may stall; add --vram-reserve-mib (?P<want>\d+)")
 
 
-def narrate_start(log_path: str, offset: int, args: list, done: threading.Event, heartbeat=20.0) -> None:
+def narrate_start(log_path: str, offset: int, args: list, done: threading.Event, heartbeat=20.0,
+                  found: dict | None = None) -> None:
     """While the engine starts, say in the server window what it is doing, from its log: the start reads tens of GB
     into RAM and locks part of it for the GPU, and on many PCs everything is slow or frozen for a minute or more -
-    people closed the window thinking it had hung.  The warning comes at that step, not after it."""
+    people closed the window thinking it had hung.  The warning comes at that step, not after it.
+    `found` (the engine's start_notes): facts from the log the server acts on once the engine is up; "ram_fallback" when
+    the engine took the file source for want of RAM (serve/server_parts/ram_check.py)."""
     gb = 0.0
     if "--native" in args:                              # about the size of the experts it will read
         try:
@@ -736,6 +740,12 @@ def narrate_start(log_path: str, offset: int, args: list, done: threading.Event,
                     say("cache", f"[strata] filling the GPU's expert cache ({n}) ...")
                 elif "session is up" in line:
                     say("up", "[strata] almost ready ...")
+                elif (found is not None and ram_check.MODE != "off" and ram_check.ENGINE_LINE in line
+                      and "ram_fallback" not in found):
+                    # the RAM check: the engine reads its experts from the model files for want of RAM.  Kept for the
+                    # server's own warning after the start (ram_check.after_start_message), /health and the page;
+                    # nothing is printed from here, so the start's narration reads as before.
+                    found["ram_fallback"] = ram_check.parse_engine_line(line)
                 elif "of VRAM free with everything loaded - LOW" in line:
                     # #10201: the engine says this only in its own log, which a person has to dig out; the reporter ran for hours
                     # at 226 MiB free and found the line when asked.  Said here, once, in the window people read.
@@ -1051,6 +1061,7 @@ class StrataEngine:
         self.can_hold_batch = False      # ... and its --batch slots end at the hold too, BDONE hold (READY ... holdb)
         self.last = {}
         self.info = {}                   # INFO key=value facts (engine 0.1.8+): kv, expert slots, ... (Monitor tab)
+        self.start_notes = {}            # what this start's log said that the server acts on (narrate_start: ram_fallback)
         self.terminal_stages: list[dict] = []  # final layer ranges from this engine start's bounded stderr log
         self.terminal_batch_sample: dict | None = None
         self.terminal_stage_sample: dict | None = None
@@ -1076,7 +1087,7 @@ class StrataEngine:
         self.log_start = log_start                      # #596: the Monitor's conversation cache reads from here
         if log:
             threading.Thread(target=narrate_start, args=(log, os.path.getsize(log), args, loading),
-                             daemon=True).start()
+                             kwargs={"found": self.start_notes}, daemon=True).start()
             # once per log: the follower keeps reading the same (appended) log across restarts and reloads
             if os.environ.get("STRATA_REQUEST_LINES") and os.path.abspath(log) not in _echoing:
                 _echoing.add(os.path.abspath(log))
@@ -5467,6 +5478,13 @@ class Service:
     def loaded(self) -> bool:
         return not hasattr(self.engine, "alive") or self.engine.alive()
 
+    def ram_fallback(self) -> dict | None:
+        """The RAM check's finding for the running engine (serve/server_parts/ram_check.py): {"need_gib", "available_gib",
+        "short_gib"} when it reads its experts from the model files for want of RAM, else None.  /health and the page show it."""
+        notes = getattr(self.engine, "start_notes", None)
+        found = notes.get("ram_fallback") if isinstance(notes, dict) else None
+        return dict(found) if isinstance(found, dict) else None
+
     @property
     def has_mtp(self) -> bool:
         """True when the underlying engine has MTP (Multi-Token Prediction) drafting enabled."""
@@ -9456,7 +9474,9 @@ def make_handler(svc: Service):
                                  "family": svc.family,
                                  "images": svc.has_vision(), "api_key": bool(svc.api_key),
                                  "image_generation": svc.images is not None,
-                                 "loaded": svc.loaded(), "service": "strata"})
+                                 "loaded": svc.loaded(), "service": "strata",
+                                 # the RAM check: present only when the engine reads its experts from the files (slower)
+                                 **({"ram_fallback": rf} if (rf := svc.ram_fallback()) else {})})
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
                 f = svc.images.file(path[len("/v1/images/files/"):]) if svc.images is not None else None
@@ -10952,6 +10972,49 @@ def refresh_qwen4_gguf_profile(cfg: dict, env: dict) -> None:
         print(f"[strata] calibrated Qwen4 expert profile: {profile}", flush=True)
 
 
+def start_checking_ram(cfg: dict, exe: str, effort_end: list[str] | None, env: dict, lazy: bool, tok, **kw):
+    """start_engine_or_fallback with the RAM check around it (serve/server_parts/ram_check.py; ram_check.MODE, set from
+    --ram-check or the config's "ram_check").  Before the start: free RAM against what the pack's expert arena needs.  After
+    it: the engine's own fallback line ("not enough RAM for the expert arena": the experts are read from the model files,
+    slower, same answers).  "warn" prints both; "ask", in a console only, asks before a start that cannot fit and offers
+    continue / retry / quit after one that fell back; no answer in 60 s goes on.  "off", and a lazy start (the engine
+    starts on the first request, when nobody is at the window), start exactly as before.  The engine's arguments are the
+    same in every case."""
+    mode = ram_check.MODE
+    while True:
+        if mode != "off" and not lazy:
+            need = ram_check.arena_bytes(list(cfg.get("args") or []))
+            avail = ram_check.available_bytes()
+            if need and avail is not None:
+                state = ram_check.classify(need, avail)
+                msg = ram_check.before_start_message(state, need, avail, ram_check.top_programs() if state != "ok" else [])
+                if msg:
+                    print(msg, flush=True)
+                if state == "short" and mode == "ask" and ram_check.interactive():
+                    if ram_check.ask("[strata] Start the model anyway? [y/N] ", "ny", on_timeout="y") == "n":
+                        raise SystemExit("[strata] not started: close programs to free RAM, then start the model again")
+        engine = start_engine_or_fallback(cfg, exe, effort_end, env, lazy, tok, **kw)
+        if mode == "off" or lazy:
+            return engine
+        notes = getattr(engine, "start_notes", None)
+        found = (notes or {}).get("ram_fallback") or ram_check.scan_log(cfg.get("log"), getattr(engine, "log_start", 0))
+        if found is None:
+            return engine
+        if isinstance(notes, dict):
+            notes["ram_fallback"] = found
+        print(ram_check.after_start_message(found, ram_check.top_programs()), flush=True)
+        if mode != "ask" or not ram_check.interactive():
+            return engine
+        c = ram_check.ask("[strata] [C]ontinue in the slower mode, [R]etry (close programs first, then type R), or [Q]uit? "
+                          "[C/r/q] ", "crq", on_timeout="c")
+        if c == "c":
+            return engine
+        engine.close()
+        if c == "q":
+            raise SystemExit("[strata] stopped: close programs to free RAM, then start the model again")
+        print("[strata] starting the engine again ...", flush=True)
+
+
 def start_engine_or_fallback(cfg: dict, exe: str, effort_end: list[str] | None, env: dict, lazy: bool, tok, *, offline: bool = False,
                              batch_telemetry=None):
     """Start the run config's engine. A config written for the all-cards split engine (strata_control/split_engine.py) carries the
@@ -11498,6 +11561,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                     help="maximum seconds waiting for the first engine turn (0.1..600; off by default)")
     ap.add_argument("--batch-telemetry", action=argparse.BooleanOptionalAction, default=None,
                     help="opt in to low-rate engine decode-window samples for /v1/telemetry")
+    ap.add_argument("--ram-check", choices=ram_check.MODES, default=None,
+                    help="when free RAM is too little for the model's experts (the engine then reads them from the model "
+                         "files, slower): warn (default), ask in a console window, or off; also \"ram_check\" in the config")
     ap.add_argument("--offline", action="store_true",
                     help="do not fetch remote image URLs or start MCP/tool subprocesses")
     ap.add_argument("--gpu", help="the GPU to run on, as nvidia-smi numbers them, or several for a layer split "
@@ -11825,13 +11891,17 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         except split_mod.SplitConfigError as e:
             raise SystemExit(f"[strata] config {e}")
         refresh_qwen4_gguf_profile(cfg, env)
+        try:                                            # the RAM check (--ram-check / "ram_check"): checked before the start
+            ram_check.MODE = ram_check.resolve_mode(a.ram_check, cfg)
+        except ValueError as e:
+            raise SystemExit(f"[strata] config {e}")
         extra_args = [*(effort_end or []), *loop_think]
         if groups:
             engine = start_replicas(cfg, groups, exe, extra_args, lazy, offline=a.offline)
         elif split:
             engine = start_split(cfg, split, exe, extra_args, lazy, offline=a.offline)
         else:
-            engine = start_engine_or_fallback(cfg, exe, effort_end, env, lazy, tok, offline=a.offline, batch_telemetry=a.batch_telemetry)
+            engine = start_checking_ram(cfg, exe, effort_end, env, lazy, tok, offline=a.offline, batch_telemetry=a.batch_telemetry)
         engine.silence_s = silence                      # an attribute of its own: restart() keeps it
         warn_tight_ram(engine.info.get("arena_mib"))
         note = desktop_vram_note(cfg.get("backend"), engine.info.get("vram_free_mib"), engine.spawn[1],
