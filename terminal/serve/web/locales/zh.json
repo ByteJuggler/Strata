@@ -367,5 +367,9 @@
   "store.offline": "无法在本地保存。请保持此标签页打开。要直接发送而不保存吗？",
   "chat.conflictQueue": "对话已更改。请检查待发送的消息。",
   "chat.rateNote": "聊天中显示的速度包含等待工具响应的时间。",
-  "draft.enable": "打开此草稿会启用已保存的聊天。"
+  "draft.enable": "打开此草稿会启用已保存的聊天。",
+  "ram.fallbackNums": "（需要 {need} GiB，空闲 {free} GiB）",
+  "ram.fallbackTitle": "较慢模式：可用内存不足",
+  "ram.fallbackText": "模型的专家正从其文件而不是内存中读取{nums}，因此回复可能慢好几倍。请关闭不需要的程序，然后重新启动模型。",
+  "ram.dismiss": "确定"
 }

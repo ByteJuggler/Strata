@@ -373,5 +373,9 @@
   "store.offline": "Não é possível salvar neste dispositivo. Mantenha esta aba aberta. Enviar sem salvar?",
   "chat.conflictQueue": "A conversa mudou. Revise a mensagem em espera.",
   "chat.rateNote": "A velocidade no chat inclui o tempo de espera pelas ferramentas.",
-  "draft.enable": "Abrir este rascunho ativa as conversas salvas."
+  "draft.enable": "Abrir este rascunho ativa as conversas salvas.",
+  "ram.fallbackNums": " (precisa de {need} GiB, havia {free} GiB livres)",
+  "ram.fallbackTitle": "Modo mais lento: RAM livre insuficiente",
+  "ram.fallbackText": "Os especialistas do modelo são lidos dos seus arquivos em vez da RAM{nums}, por isso as respostas podem ser várias vezes mais lentas. Feche os programas de que não precisa e inicie o modelo novamente.",
+  "ram.dismiss": "OK"
 }

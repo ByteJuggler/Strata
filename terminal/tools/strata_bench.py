@@ -783,6 +783,9 @@ def collect_machine(base: str, key: str, cfg: dict | None, gpu_arg: str | None =
         "config": view, "launch": launch_line(view) if view else None,
         "engine_info": {k: v for k, v in eng.items() if isinstance(v, (str, int, float, bool, dict)) and k not in ("model_path",)},
         "vram_after": (status.get("vram") or {}),
+        # the server's RAM check: the engine read its experts from the model files for want of RAM, so these speeds are
+        # not the PC's normal ones (absent when the server has no such check or the experts were in RAM)
+        "ram_fallback": (try_json(base, "/health", key, 5) or {}).get("ram_fallback"),
     }
 
 
@@ -958,6 +961,18 @@ def results_table(out: dict) -> list[str]:
     return lines
 
 
+def ram_fallback_lines(mc: dict) -> list[str]:
+    """The report's warning when the server's RAM check found the engine reading its experts from the model files (the
+    "ram_fallback" of /health): those speeds are not the PC's normal ones.  [] otherwise."""
+    rf = mc.get("ram_fallback")
+    if not isinstance(rf, dict):
+        return []
+    nums = (f" (it needs {rf['need_gib']:.1f} GiB, {rf['available_gib']:.1f} GiB was free)"
+            if isinstance(rf.get("need_gib"), (int, float)) and isinstance(rf.get("available_gib"), (int, float)) else "")
+    return [f"**Not comparable with full-RAM runs:** the engine read the model's experts from its files because there was not "
+            f"enough free RAM{nums}. Prompts and decode are then slower than this PC's normal speed.", ""]
+
+
 def render_readme(res: dict) -> str:
     mc, out, p = res["machine"], res["results"], res["params"]
     gpu = " + ".join(mc.get("gpu") or []) or "CPU only"
@@ -966,7 +981,8 @@ def render_readme(res: dict) -> str:
     L = [f"# Community benchmark on {gpu}", "",
          f"Measured on {res['date']} with `tools/strata_bench.py` (suite {SCHEMA}, {p['runs']} runs per test, medians with ranges). "
          f"Speeds are the engine's own timings; first-token times are measured by the client over HTTP. Speed only: no "
-         f"correctness check was run.", "",
+         f"correctness check was run.", ""]
+    L += ram_fallback_lines(mc) + [
          "## Hardware and software", "",
          f"- GPU and VRAM: {gpu}, {vram}",
          f"- CPU: {mc.get('cpu') or 'not read'} ({mc.get('cpu_cores') or '?'} cores, {mc.get('cpu_threads') or '?'} threads); "

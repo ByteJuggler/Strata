@@ -373,5 +373,9 @@
   "store.offline": "No se puede guardar en este dispositivo. Mantén esta pestaña abierta. ¿Enviar sin guardar?",
   "chat.conflictQueue": "El chat ha cambiado. Revisa el mensaje en espera.",
   "chat.rateNote": "La velocidad del chat incluye el tiempo de espera de las herramientas.",
-  "draft.enable": "Al abrir este borrador se activan los chats guardados."
+  "draft.enable": "Al abrir este borrador se activan los chats guardados.",
+  "ram.fallbackNums": " (necesita {need} GiB, había {free} GiB libres)",
+  "ram.fallbackTitle": "Modo más lento: no hay suficiente RAM libre",
+  "ram.fallbackText": "Los expertos del modelo se leen de sus archivos en lugar de la RAM{nums}, así que las respuestas pueden ser varias veces más lentas. Cierra los programas que no necesites y vuelve a iniciar el modelo.",
+  "ram.dismiss": "Aceptar"
 }

@@ -373,5 +373,9 @@
   "store.offline": "Lokales Speichern ist nicht möglich. Lassen Sie diesen Tab geöffnet. Ohne Speichern senden?",
   "chat.conflictQueue": "Der Chat wurde geändert. Prüfen Sie Ihre wartende Nachricht.",
   "chat.rateNote": "Die Geschwindigkeit im Chat berücksichtigt auch die Wartezeit auf Werkzeuge.",
-  "draft.enable": "Beim Öffnen dieses Entwurfs werden gespeicherte Chats aktiviert."
+  "draft.enable": "Beim Öffnen dieses Entwurfs werden gespeicherte Chats aktiviert.",
+  "ram.fallbackNums": " (benötigt {need} GiB, {free} GiB waren frei)",
+  "ram.fallbackTitle": "Langsamerer Modus: zu wenig freier Arbeitsspeicher",
+  "ram.fallbackText": "Die Experten des Modells werden aus seinen Dateien statt aus dem Arbeitsspeicher gelesen{nums}, daher können Antworten um ein Vielfaches langsamer sein. Schließen Sie nicht benötigte Programme und starten Sie das Modell neu.",
+  "ram.dismiss": "OK"
 }
