@@ -87,21 +87,22 @@ def classify(need: int, avail: int) -> str:
     return "ok"
 
 
-def top_programs(n: int = 3, procs=None) -> list[tuple[str, int, int]]:
+def top_programs(n: int = 3, procs=None, skip_pids=()) -> list[tuple[str, int, int]]:
     """[(name, bytes, processes)] of the n programs holding the most memory, grouped by name (a browser is hundreds of
-    processes).  Private bytes on Windows (what closing it gives back), resident bytes elsewhere."""
+    processes).  Private bytes on Windows (what closing it gives back), resident bytes elsewhere.  This server and
+    `skip_pids` (the engine, once it runs: it is not something to close) are left out."""
     if procs is None:
         try:
             import psutil
             procs = psutil.process_iter(["name", "memory_info"])
         except Exception:  # noqa: BLE001
             return []
-    me = os.getpid()
+    skip = {os.getpid(), *skip_pids}
     total: dict[str, list[int]] = {}
     for p in procs:
         try:
             info = p.info if hasattr(p, "info") else p
-            if getattr(p, "pid", None) == me:
+            if getattr(p, "pid", None) in skip:
                 continue
             mi = info.get("memory_info")
             used = (getattr(mi, "private", 0) or getattr(mi, "rss", 0)) if mi is not None else 0
@@ -182,10 +183,24 @@ def after_start_message(found: dict, top) -> str:
 
 
 def interactive(stdin=None) -> bool:
+    """A person can answer here: stdin is a console.  On Windows isatty() is also True for the NUL device (a service, a
+    scheduled task, `< NUL`, Git Bash's `< /dev/null`), which no one types into, so there the handle must be a console
+    as GetConsoleMode sees it (found when the first test start, with stdin from NUL, asked and waited its 60 s)."""
     s = sys.stdin if stdin is None else stdin
     try:
-        return bool(s is not None and s.isatty())
+        if s is None or not s.isatty():
+            return False
     except (AttributeError, ValueError):
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        handle = msvcrt.get_osfhandle(s.fileno())
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
+    except (AttributeError, OSError, ValueError):
         return False
 
 

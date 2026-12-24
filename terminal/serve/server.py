@@ -11002,7 +11002,8 @@ def start_checking_ram(cfg: dict, exe: str, effort_end: list[str] | None, env: d
             return engine
         if isinstance(notes, dict):
             notes["ram_fallback"] = found
-        print(ram_check.after_start_message(found, ram_check.top_programs()), flush=True)
+        pid = getattr(getattr(engine, "proc", None), "pid", None)
+        print(ram_check.after_start_message(found, ram_check.top_programs(skip_pids=(pid,) if pid else ())), flush=True)
         if mode != "ask" or not ram_check.interactive():
             return engine
         c = ram_check.ask("[strata] [C]ontinue in the slower mode, [R]etry (close programs first, then type R), or [Q]uit? "
