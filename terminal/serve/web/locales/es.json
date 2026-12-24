@@ -257,5 +257,9 @@
   "sidebar.importFailedText": "Este archivo no contiene turnos de chat. Elige un archivo guardado con «Guardar este chat como Markdown».",
   "chat.finishFromThinking": "Responder a partir de este razonamiento",
   "chat.finishFromThinkingTitle": "Escribe una respuesta con lo que el modelo había resuelto antes de que lo detuvieras. No sigue pensando.",
-  "chat.fromStoppedThinking": "respuesta a partir del razonamiento detenido"
+  "chat.fromStoppedThinking": "respuesta a partir del razonamiento detenido",
+  "ram.fallbackNums": " (necesita {need} GiB, había {free} GiB libres)",
+  "ram.fallbackTitle": "Modo más lento: no hay suficiente RAM libre",
+  "ram.fallbackText": "Los expertos del modelo se leen de sus archivos en lugar de la RAM{nums}, así que las respuestas pueden ser varias veces más lentas. Cierra los programas que no necesites y vuelve a iniciar el modelo.",
+  "ram.dismiss": "Aceptar"
 }

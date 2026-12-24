@@ -257,5 +257,9 @@
   "sidebar.importFailedText": "Diese Datei enthält keine Chat-Beiträge. Wählen Sie eine Datei, die mit „Diesen Chat als Markdown speichern“ gespeichert wurde.",
   "chat.finishFromThinking": "Aus diesen Überlegungen antworten",
   "chat.finishFromThinkingTitle": "Schreibt eine Antwort aus dem, was das Modell erarbeitet hatte, bevor Sie es gestoppt haben. Es denkt nicht weiter.",
-  "chat.fromStoppedThinking": "Antwort aus den gestoppten Überlegungen"
+  "chat.fromStoppedThinking": "Antwort aus den gestoppten Überlegungen",
+  "ram.fallbackNums": " (benötigt {need} GiB, {free} GiB waren frei)",
+  "ram.fallbackTitle": "Langsamerer Modus: zu wenig freier Arbeitsspeicher",
+  "ram.fallbackText": "Die Experten des Modells werden aus seinen Dateien statt aus dem Arbeitsspeicher gelesen{nums}, daher können Antworten um ein Vielfaches langsamer sein. Schließen Sie nicht benötigte Programme und starten Sie das Modell neu.",
+  "ram.dismiss": "OK"
 }

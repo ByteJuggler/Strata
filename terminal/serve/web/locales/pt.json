@@ -257,5 +257,9 @@
   "sidebar.importFailedText": "Este arquivo não tem mensagens de chat. Escolha um arquivo salvo com “Salvar este chat como Markdown”.",
   "chat.finishFromThinking": "Responder a partir deste raciocínio",
   "chat.finishFromThinkingTitle": "Escreve uma resposta com o que o modelo tinha descoberto antes de você pará-lo. Ele não pensa mais.",
-  "chat.fromStoppedThinking": "resposta a partir do raciocínio interrompido"
+  "chat.fromStoppedThinking": "resposta a partir do raciocínio interrompido",
+  "ram.fallbackNums": " (precisa de {need} GiB, havia {free} GiB livres)",
+  "ram.fallbackTitle": "Modo mais lento: RAM livre insuficiente",
+  "ram.fallbackText": "Os especialistas do modelo são lidos dos seus arquivos em vez da RAM{nums}, por isso as respostas podem ser várias vezes mais lentas. Feche os programas de que não precisa e inicie o modelo novamente.",
+  "ram.dismiss": "OK"
 }
