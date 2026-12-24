@@ -89,6 +89,12 @@ class TopPrograms(unittest.TestCase):
                  types.SimpleNamespace(pid=os.getpid(), info={"name": "python.exe", "memory_info": mi(99)})]
         self.assertEqual(rc.top_programs(2, procs), [("chrome", 7, 2), ("Discord", 5, 1)])
 
+    def test_the_engine_is_left_out(self):
+        mi = types.SimpleNamespace(private=50, rss=0)
+        procs = [types.SimpleNamespace(pid=77, info={"name": "strata.exe", "memory_info": mi}),
+                 types.SimpleNamespace(pid=78, info={"name": "chrome.exe", "memory_info": types.SimpleNamespace(private=5)})]
+        self.assertEqual(rc.top_programs(3, procs, skip_pids=(77,)), [("chrome", 5, 1)])
+
     def test_rss_where_there_is_no_private_figure(self):
         procs = [types.SimpleNamespace(pid=5, info={"name": "firefox", "memory_info": types.SimpleNamespace(rss=9)})]
         self.assertEqual(rc.top_programs(3, procs), [("firefox", 9, 1)])
@@ -142,9 +148,15 @@ class Ask(unittest.TestCase):
         self.assertIn("no answer in 60 s", out)
 
     def test_interactive_only_with_a_terminal(self):
-        self.assertTrue(rc.interactive(types.SimpleNamespace(isatty=lambda: True)))
+        with mock.patch.object(rc.os, "name", "posix"):
+            self.assertTrue(rc.interactive(types.SimpleNamespace(isatty=lambda: True)))
         self.assertFalse(rc.interactive(types.SimpleNamespace(isatty=lambda: False)))
         self.assertFalse(rc.interactive(object()))
+
+    def test_the_null_device_is_no_console(self):
+        # Windows says isatty() for NUL; nobody types into it (the first real test start asked and waited there)
+        with open(os.devnull) as f:
+            self.assertFalse(rc.interactive(f))
 
 
 class FakeEngine:
