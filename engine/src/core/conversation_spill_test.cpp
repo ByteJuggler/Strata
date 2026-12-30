@@ -54,6 +54,115 @@ int main() {
     // the folders: two live engines on one root keep each other's folder; a dead one's goes; nothing else is touched
     std::error_code ec;
     const fs::path root = fs::temp_directory_path() / ("strata-spill-test-" + std::to_string(std::random_device{}()));
+    {   // restart sizing through spill_start (the start generate.cpp runs): a persistent tier's own files lower the disk's
+        // free space; its next start counts them back, so a tier that filled the disk to its floor keeps every entry, and
+        // the 64 MiB minimum is judged with them.  Simulated disk: free space is what the tier's files leave of `disk`.
+        auto img = [](int32_t tag) {
+            SavedConversation s;
+            s.live.ids = {tag, tag + 1};
+            s.live.gdn.assign(8 << 20, (uint8_t) tag);
+            s.cvec = true;
+            return s;
+        };
+        const fs::path sroot = fs::temp_directory_path() / ("strata-spill-start-" + std::to_string(std::random_device{}()));
+        const SessionFileIdentity id{5, 6};
+        constexpr uint64_t MiB = uint64_t(1) << 20, disk = 400 * MiB;
+        uint64_t others = 0;   // what other programs take of the disk
+        auto on_disk = [&] {
+            uint64_t b = 0; std::error_code e2;
+            for (auto it = fs::recursive_directory_iterator(sroot, e2); !e2 && it != fs::recursive_directory_iterator(); it.increment(e2))
+                if (it->is_regular_file(e2)) b += it->file_size(e2);
+            return b;
+        };
+        auto metas = [&] {
+            size_t n = 0; std::error_code e2;
+            for (auto it = fs::recursive_directory_iterator(sroot, e2); !e2 && it != fs::recursive_directory_iterator(); it.increment(e2))
+                n += it->path().extension() == ".meta";
+            return n;
+        };
+        auto avail = [&] { return disk - on_disk() - others; };
+        std::string e, why;
+        // a first run fills the tier; returns what it kept
+        auto fill = [&](int64_t flag, uint64_t floor, int n) {
+            fs::remove_all(sroot, ec);
+            others = 0;
+            ConversationSpill s;
+            const uint64_t cap = spill_start(s, sroot, avail(), flag, floor, &id, why);
+            for (int i = 0; cap && i < n; ++i) s.put(img(10 * (i + 1)), id, e);
+            return std::make_pair(cap, s.size());
+        };
+        auto restart = [&](int64_t flag, uint64_t floor, size_t* adopted, uint64_t* cap) {
+            ConversationSpill s;
+            size_t cleaned = 0;
+            *adopted = 0;
+            *cap = spill_start(s, sroot, avail(), flag, floor, &id, why, &cleaned, adopted);
+            return s.enabled();
+        };
+        size_t adopted = 0;
+        uint64_t cap = 0;
+        {   // fixture D: explicit flag, the reopened cap from free space alone falls under the minimum
+            const auto [cap1, kept] = fill(100, 290 * MiB, 12);
+            check(cap1 == 100 * MiB && kept >= 9, "start: explicit flag, first run fills the tier");
+            check(spill_start_cap(avail(), 100, 290 * MiB) < kSpillMinCap, "start: from free space alone the restart is under the minimum");
+            for (int run = 0; run < 3; ++run)
+                check(restart(100, 290 * MiB, &adopted, &cap) && adopted == kept && cap == cap1, "start: D, every restart keeps all and the cap");
+            others = 30 * MiB;   // another program takes space: the oldest go, the floor holds
+            check(restart(100, 290 * MiB, &adopted, &cap) && adopted < kept && cap < cap1 && on_disk() + others + 290 * MiB <= disk + MiB,
+                  "start: space taken by others: the oldest go, the floor holds");
+            const size_t left = metas();
+            others = 120 * MiB;  // genuinely under the minimum even with the tier's own files: off, nothing removed
+            check(!restart(100, 290 * MiB, &adopted, &cap) && cap == 0 && metas() == left && adopted == 0,
+                  "start: genuinely full: the tier stays off and keeps its files");
+            others = 0;
+            check(restart(100, 290 * MiB, &adopted, &cap) && adopted == left, "start: space back: the kept files are adopted");
+        }
+        {   // fixture F: the flag above free - floor, the tier fills to the floor
+            const auto [cap1, kept] = fill(1000, 290 * MiB, 16);
+            check(cap1 == 110 * MiB && kept >= 10, "start: flag above free space, first run fills to the floor");
+            check(restart(1000, 290 * MiB, &adopted, &cap) && adopted == kept && cap == cap1, "start: F, the restart keeps all");
+        }
+        {   // the automatic size (a quarter of free space), filled to its cap
+            const auto [cap1, kept] = fill(-1, 0, 16);
+            check(cap1 == 100 * MiB && kept >= 9, "start: default size, first run fills the tier");
+            check(spill_start_cap(avail(), -1, 0) < kept * 8 * MiB, "start: from free space alone the default would drop entries");
+            check(restart(-1, 0, &adopted, &cap) && adopted == kept && cap + MiB >= cap1, "start: default, the restart keeps all");
+        }
+        {   // a leftover in the folder is not the tier's: not credited, removed by the start
+            const auto [cap1, kept] = fill(100, 290 * MiB, 12);
+            ConversationSpill s;
+            check(spill_start(s, sroot, avail(), 100, 290 * MiB, &id, why) > 0, "start: open to find the folder");
+            const fs::path dir = s.dir();
+            s.close();
+            const uint64_t own = ConversationSpill::retained_bytes(sroot, id);
+            { std::ofstream(dir / "conv-999.session.tmp") << std::string(4 << 20, 'x'); }
+            check(ConversationSpill::retained_bytes(sroot, id) == own && own > kept * 8 * MiB, "start: a leftover is not counted");
+            check(restart(100, 290 * MiB, &adopted, &cap) && adopted == kept && !fs::exists(dir / "conv-999.session.tmp"),
+                  "start: the leftover is removed, every entry kept");
+            (void) cap1;
+        }
+        {   // the folder held by another engine: its files are not credited; under the minimum, nothing of it is touched
+            const auto [cap1, kept] = fill(100, 290 * MiB, 12);
+            const fs::path dir = sroot / spill_detail::persist_name(id.model);
+            const spill_detail::LockHandle h = spill_detail::try_lock(dir / ".lock");
+            check(h != spill_detail::no_lock() && ConversationSpill::retained_bytes(sroot, id) == 0, "start: a held folder counts nothing");
+            ConversationSpill s;
+            check(spill_start(s, sroot, avail(), 100, 290 * MiB, &id, why) == 0 && !s.enabled() && metas() == kept,
+                  "start: held folder and a full disk: off, its files untouched");
+            spill_detail::unlock(h);
+            (void) cap1;
+        }
+        {   // a per-process tier (no persist): sizing as before, from free space alone
+            fs::remove_all(sroot, ec);
+            others = 0;
+            ConversationSpill s;
+            check(spill_start(s, sroot, avail(), 100, 290 * MiB, nullptr, why) == 100 * MiB && !s.persistent(), "start: per-process, the flag");
+            s.close();
+            others = 300 * MiB;
+            ConversationSpill t;
+            check(spill_start(t, sroot, avail(), 100, 290 * MiB, nullptr, why) == 0 && why == "the disk is full", "start: per-process, full disk: off");
+        }
+        fs::remove_all(sroot, ec);
+    }
     {   // --conversation-spill-persist: a stable folder per model fingerprint; entries survive a restart, LRU at the cap, a grown conversation replaces its prefix
         auto img = [](std::vector<int32_t> ids, uint8_t fill) {
             SavedConversation s;
@@ -127,6 +236,11 @@ int main() {
             check(fs::exists(oldf) && fs::exists(oldm), "drop: the files are there");
             check(s.drop_superseded({1, 2}, {}, true).empty() && s.drop_superseded({1, 2, 3, 4}, {}, false).empty() && s.size() == 2,
                   "drop: a shorter or a differently steered image supersedes nothing");
+            // #11200: an equal-length snapshot is not extended and must keep its persistent SSD copy intact
+            check(s.drop_superseded({1, 2, 3}, {}, true).empty() && s.size() == 2 && fs::exists(oldf) && fs::exists(oldm),
+                  "drop: an equal-length identical snapshot is kept on SSD (#11200)");
+            // put() still deduplicates equal-length snapshots written to SSD directly
+            check(s.put(img({50, 51}, 9), A, e2) && s.size() == 2, "put: equal-length SSD write replaces prior SSD copy");
             const auto gone = s.drop_superseded({1, 2, 3, 4, 5}, {}, true);
             check(gone == std::vector<size_t>({3}) && s.size() == 1 && !fs::exists(oldf) && !fs::exists(oldm) && !s.find(old.serial),
                   "drop: the superseded spill is deleted with its index file and entry");
@@ -281,6 +395,31 @@ int main() {
         check(sp.drop_superseded(next, {}, true, SPILL_CHAIN({kroot})).empty() && sp.size() == 1, "agent: a chain without the checkpoint keeps it");
         check(sp.drop_superseded(next, {}, true, SPILL_CHAIN({kroot, kmid})) == std::vector<size_t>({older.size()}) && sp.size() == 0,
               "agent: the chain holds the deepest checkpoint the new prompt extends: deleted");
+        // non-persistent scratch tier: equal-length identical snapshot is still dropped to reclaim SSD space
+        check(sp.put(agent(older, {root, mid}), id, er) && sp.size() == 1, "agent: re-spill on non-persistent tier");
+        check(sp.drop_superseded(older, {}, true, SPILL_CHAIN({kroot, kmid})) == std::vector<size_t>({older.size()}) && sp.size() == 0,
+              "agent: non-persistent tier drops equal-length copy when parked in RAM");
+        // #11200: persistent tier keeps an equal-length identical snapshot (even with checkpoints),
+        // while still dropping an equal-length rewritten-tail snapshot whose final IDs changed
+        {
+            const fs::path dp = fs::temp_directory_path() / ("strata-spill-agent-persist-" + std::to_string(std::random_device{}()));
+            size_t adp = 0;
+            ConversationSpill spp;
+            check(spp.open(dp, uint64_t(64) << 20, er, nullptr, &id, &adp), "agent-persist: tier opens");
+            check(spp.put(agent(older, {root, mid}), id, er) && spp.size() == 1, "agent-persist: spilled");
+            check(spp.drop_superseded(older, {}, true, SPILL_CHAIN({kroot, kmid})).empty() && spp.size() == 1,
+                  "agent-persist: equal-length identical snapshot with checkpoints is kept (#11200)");
+            auto same_len_rewritten = older;
+            for (size_t k = same_len_rewritten.size() - old_tail.size(); k < same_len_rewritten.size(); ++k)
+                same_len_rewritten[k] += 1000;
+            check(same_len_rewritten.size() == older.size() &&
+                  spp.drop_superseded(same_len_rewritten, {}, true, SPILL_CHAIN({kroot, kmid})) == std::vector<size_t>({older.size()}) &&
+                  spp.size() == 0,
+                  "agent-persist: equal-length rewritten-tail snapshot is still dropped (#11200)");
+            spp.close();
+            std::error_code ecp;
+            fs::remove_all(dp, ecp);
+        }
         std::error_code ec2;
         fs::remove_all(d, ec2);
     }
@@ -346,6 +485,10 @@ int main() {
     {   // the cost rule, with l620's measured speeds (a 236 MB image written in 120 ms, read back in 220 ms; 5 prompt tokens per ms)
         SpillCost c;
         check(c.reread_tokens_per_ms == 2.0 && c.round_trip_ms(2000000) == 4.0, "the defaults: 2 tokens per ms, 1 GB/s each way");
+        constexpr uint64_t bytes = 250000000;
+        check(c.round_trip_ms(bytes) == 500.0 && c.threshold_ms(bytes) == 625.0, "the spill threshold includes the margin");
+        check(!c.worth(1100, bytes) && !c.worth(1250, bytes) && c.worth(1252, bytes),
+              "a 550 ms reread exceeds the raw round trip but only a reread above 625 ms warrants a spill");
         for (int i = 0; i < 40; ++i) {
             c.saw_prompt(8000, 1600.0);
             c.saw_write(236000000, 120.0);
@@ -400,7 +543,13 @@ int main() {
             t.join();
             check(w.wait_idle_until(std::chrono::steady_clock::now() + 5s), "wait_idle_until returns true once drained");
             check(third_in.load() && w.idle(), "the queue drains");
+            held = 0;
+            w.for_each_held([&](const int&) { ++held; });
+            check(held == 3, "the idle writer still holds all three completions, including the failed write");
             auto done = w.take_done();
+            held = 0;
+            w.for_each_held([&](const int&) { ++held; });
+            check(held == 0, "take_done transfers the held images to the caller");
             check(done.size() == 3 && done[0].item == 1 && done[0].serial == 10 && done[1].item == 2 && done[1].serial == 20 &&
                   done[2].item == 3 && done[2].serial == 0, "written in order, each handed back with its serial (0: failed)");
             check(order == std::vector<int>({1, 2, 3}) && w.take_done().empty(), "handed back once");
@@ -478,6 +627,16 @@ int main() {
             const auto e = sp.find(m.serial);
             check(e && e->live.ids == std::vector<int32_t>({2, 3, 4}), "found by its serial");
             SavedConversation back;
+            // Q4-73 (#8357): default temporary tier also keeps entry + file intact when RAM refuses the read
+            {
+                SessionReadLimits tight;
+                tight.admit = [](uint64_t, std::string& w) { w = "short"; return false; };
+                bool ram_short = false;
+                std::string te;
+                check(!sp.take_serial(m.serial, id, tight, back, te, &ram_short) && ram_short && back.live.ids.empty(),
+                      "temporary tier RAM refusal: no read, reported as short of RAM");
+                check(sp.find(m.serial).has_value() && sp.size() == 6, "temporary tier RAM refusal: entry stays");
+            }
             check(sp.take_serial(m.serial, id, {}, back, err) && back.live.gdn == std::vector<uint8_t>(1 << 18, 2) &&
                   !sp.find(m.serial) && sp.size() == 5, "taken by its serial, byte for byte; it leaves the list");
             check(!sp.take_serial(m.serial, id, {}, back, err) && !sp.drop_serial(m.serial), "a gone serial: nothing");
@@ -487,6 +646,31 @@ int main() {
             check(p.first == 3 && p.second, "a held image's live prefix");
             check(conversation_image_prefix(done[5].item, std::vector<int32_t>{5, 6, 7}, {}, false).first == 0, "other steering: none");
         }
+        sp.close();
+    }
+    {   // #11116: SSD spill write and read forward SessionWriteOptions / SessionReadLimits progress and phase callbacks
+        SavedConversation big;
+        big.live.ids = {10, 20, 30, 40};
+        big.live.gdn.assign(1 << 20, 0x5a);
+        big.cvec = true;
+        const SessionFileIdentity id{77, 88};
+        ConversationSpill sp;
+        std::string perr;
+        check(sp.open(root, uint64_t(64) << 20, perr), "progress: open tier");
+        int w_prog = 0, w_phase = 0, r_prog = 0;
+        uint64_t w_last_done = 0, r_last_done = 0;
+        SessionWriteOptions wopts;
+        wopts.progress = [&](uint64_t done, uint64_t) { ++w_prog; w_last_done = done; };
+        wopts.phase = [&](const char*, uint64_t) { ++w_phase; };
+        uint64_t serial = 0;
+        check(sp.put(big, id, perr, &serial, wopts) && serial != 0, "progress: put succeeds");
+        check(w_prog >= 2 && w_last_done >= (1u << 20), "progress: put fires progress callbacks");
+        check(w_phase >= 1, "progress: put fires phase callbacks (flush/publish)");
+        SessionReadLimits rlim;
+        rlim.progress = [&](uint64_t done, uint64_t) { ++r_prog; r_last_done = done; };
+        SavedConversation back;
+        check(sp.take_serial(serial, id, rlim, back, perr) && back.live.gdn == big.live.gdn, "progress: take_serial succeeds");
+        check(r_prog >= 1 && r_last_done >= (1u << 20), "progress: take_serial fires progress callbacks");
         sp.close();
     }
     fs::remove_all(root, ec);

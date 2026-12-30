@@ -107,6 +107,20 @@ class Numbers(unittest.TestCase):
         self.assertEqual(F.pinned_ram_gib(100.0, 64, 60, profile="performance", extra_gib=1.62), 56.38)
         self.assertEqual(F.pinned_ram_gib(100.0, 64, None, profile="performance"), 59.0)          # unknown free RAM: the total less an idle PC's use (3), less the reserve (2)
 
+    def test_pin_budget_covers_exact_pack_experts_without_using_reserve(self):
+        # #10948: exact Section 4 expert totals rounded up to 0.01 GiB when room allows (Ultra 42.22, Compact 30.72)
+        self.assertEqual(F.pinned_ram_gib(N.experts_gib("Ultra"), 128, 88, profile="performance"), 42.22)
+        self.assertEqual(F.pinned_ram_gib(N.experts_gib("Compact"), 128, 88, profile="performance"), 30.72)
+        self.assertGreaterEqual(42.22 * N.GIB, F.EXPERT_BYTES["Ultra"])
+        self.assertGreaterEqual(30.72 * N.GIB, F.EXPERT_BYTES["Compact"])
+        # When free RAM minus reserve is between exact GiB and the rounded-up hundredth, never eat into the reserve
+        self.assertEqual(F.pinned_ram_gib(N.experts_gib("Ultra"), 64, 44.215, profile="performance"), 42.21)
+        # Launch plan and serve agree on Ultra 42.22 / Compact 30.72
+        p_ultra = N.plan("Ultra", [16.0], 128.0, ram_available_gib=88.0, vision=False)
+        p_compact = N.plan("Compact", [16.0], 128.0, ram_available_gib=88.0, vision=False)
+        self.assertEqual(p_ultra["ram_budget_gib"], 42.22)
+        self.assertEqual(p_compact["ram_budget_gib"], 30.72)
+
     def test_the_video_memory_cap_is_only_the_persons(self):
         self.assertIsNone(F.vram_cap_gib(24.0, None))
         self.assertIsNone(F.vram_cap_gib(24.0, 0))
@@ -160,13 +174,13 @@ class Pack(unittest.TestCase):
             def ok(self): return self._ok
             def read(self): return {"mem_total": self._total}
 
-        def fake_gpu_reader(index=0, amd=False):
+        def fake_gpu_reader(index=0, amd=False, intel=False):
             calls.append(("gpu_reader", amd))
             return Reader(bool(amd), 20 << 30) if amd else Reader(False, 0)             # NVML has nothing on an AMD PC
 
-        def fake_monitor_reader(index=0, amd=False):
+        def fake_monitor_reader(index=0, amd=False, intel=False):
             calls.append(("monitor_reader", amd))
-            return fake_gpu_reader(index, amd)
+            return fake_gpu_reader(index, amd, intel)
 
         with mock.patch.dict(sys.modules, {"serve.telemetry": types.SimpleNamespace(gpu_reader=fake_gpu_reader, monitor_reader=fake_monitor_reader)}):
             self.assertIsNone(K._card_gib(0))
@@ -287,8 +301,10 @@ class Plan(unittest.TestCase):
         self.assertGreater(perf["experts_ram_gib"], work["experts_ram_gib"])
         self.assertEqual(perf["experts_vram_gib"], work["experts_vram_gib"])                    # the card is the same: the work profile holds no video memory back
         self.assertEqual((perf["ram_reserve_gib"], work["ram_reserve_gib"]), (2.0, 7.0))
-        self.assertEqual(perf["ram_budget_gib"], 24.38)                                       # 28 free less 2, less the picture reader (a 12 GB card reads pictures on the processor: 1.62 GiB)
-        self.assertEqual(work["ram_budget_gib"], 19.38)
+        self.assertEqual(perf["ram_budget_gib"], 26.0)                                        # 28 free less 2 (ALL-GPU dynamic elastic vision uses 0.00 GiB RAM and 0.00 GiB idle VRAM)
+        self.assertEqual(work["ram_budget_gib"], 21.0)
+        perf_cpu_v = N.plan("Ultra", [12.0], 32.0, profile="performance", ram_available_gib=28.0, vision_device_choice="cpu")
+        self.assertEqual(perf_cpu_v["ram_budget_gib"], 24.38)                                 # explicit --vision-mode cpu still reserves the 1.62 GiB picture reader in RAM
 
     def test_more_memory_is_a_better_tier(self):
         order = {"nvme": 0, "hybrid": 1, "vram": 2}
@@ -303,7 +319,7 @@ class Plan(unittest.TestCase):
     def test_the_card_gives_all_but_the_engines_margin(self):
         p = N.plan("Ultra", [24.0], 64.0, profile="performance")
         kv_now = N.kv_gib(min(p["ctx"], N.ELASTIC_KV_INIT_CTX) if p["elastic"] else p["ctx"], p["kv"], p["dmtp5"])
-        per_fixed = N.fixed_gib(1, p["dmtp5"], 24.0) + kv_now + (F.gib_of(F.VISION_FILE) if p["vision_device"] == "gpu" else 0.0)
+        per_fixed = N.fixed_gib(1, p["dmtp5"], 24.0) + kv_now
         self.assertAlmostEqual(p["experts_vram_gib"], round(24.0 - per_fixed - F.ENGINE_VRAM_MARGIN_GIB, 2), delta=0.01)
 
     def test_the_persons_gpu_number_shrinks_the_card_only_then(self):

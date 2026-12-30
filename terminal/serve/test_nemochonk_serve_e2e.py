@@ -183,13 +183,17 @@ class NemochonkServeE2E(unittest.TestCase):
             self.assertEqual(prompt, '<s>[MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]Say hi[/INST]')
             self.assertEqual((ids[0], ids[1]), (1, 36))                                   # <s>, [MODEL_SETTINGS]: control ids, not text
             self.assertEqual(head[:1], ["GEN"])
-            self.assertEqual(head[2:], ["temperature=1.0", "min_p=0.005"])                # temperature 1.0, top_p 1.0 (off), min_p 0.005: the card; no penalty key
+            self.assertEqual(head[2:4], ["temperature=1.0", "min_p=0.005"])               # temperature 1.0, top_p 1.0 (off), min_p 0.005: the card; no penalty key
+            self.assertEqual(len(head), 5)
+            self.assertTrue(head[4].startswith("seed="))
+            self.assertTrue(1 <= int(head[4].split("=", 1)[1]) < 0x7fffffff)
             # a request's own sampling replaces the card's
             post_json(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}], "temperature": 0.2, "top_p": 0.5, "top_k": 7, "min_p": 0.02, "seed": 9})
             self.assertEqual(h.gens()[1][0][2:], ["temperature=0.2", "top_p=0.5", "top_k=7", "min_p=0.02", "seed=9"])
-            # temperature 0 is greedy: no temperature key
+            # temperature 0 is greedy: no temperature key and no random seed
             post_json(f"{h.base}/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}], "temperature": 0})
             self.assertNotIn("temperature", " ".join(h.gens()[2][0]))
+            self.assertNotIn("seed=", " ".join(h.gens()[2][0]))
 
     def test_reasoning_becomes_reasoning_content_in_every_effort(self):
         script = "[THINK]Plan: no tools.[/THINK]The answer is 4." + EOS
@@ -266,6 +270,34 @@ class NemochonkServeE2E(unittest.TestCase):
             streamed = "".join(e["choices"][0]["delta"].get("content") or "" for e in events if e.get("choices"))
             self.assertNotIn("<tool_call>", streamed)
             self.assertNotIn("[TOOL_CALLS]", streamed)
+
+    def test_an_extra_brace_in_array_tool_arguments_over_json_and_sse(self):
+        malformed = '[TOOL_CALLS]todo[ARGS]{"action":"create","tasks":[{"subject":"a"}},{"subject":"b"}]}'
+        expected = {"action": "create", "tasks": [{"subject": "a"}, {"subject": "b"}]}
+        body = {"messages": [{"role": "user", "content": "Create two tasks."}], "reasoning_effort": "high",
+                "tools": [{"type": "function", "function": {"name": "todo", "parameters": {"type": "object"}}}]}
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, Harness(
+                Path(td), [malformed + EOS] * 2, env={"STRATA_TOOL_MARKUP_RETRY": "1"}) as h:
+            url = f"{h.base}/v1/chat/completions"
+            reply = post_json(url, body)
+            choice = reply["choices"][0]
+            self.assertEqual(choice["finish_reason"], "tool_calls")
+            self.assertFalse(choice["message"]["content"])
+            (call,) = choice["message"]["tool_calls"]
+            self.assertEqual(call["function"]["name"], "todo")
+            self.assertEqual(json.loads(call["function"]["arguments"]), expected)
+            self.assertNotIn("strata_unread_tool_markup", reply)
+
+            events = post_sse(url, body)
+            choices = [e["choices"][0] for e in events if e.get("choices")]
+            self.assertEqual([c["finish_reason"] for c in choices if c.get("finish_reason")], ["tool_calls"])
+            self.assertFalse(any(c["delta"].get("content") for c in choices))
+            self.assertFalse(any("strata_unread_tool_markup" in e for e in events))
+            deltas = [tc for c in choices for tc in c["delta"].get("tool_calls", [])]
+            self.assertEqual({tc["index"] for tc in deltas}, {0})
+            self.assertEqual([tc["function"]["name"] for tc in deltas if tc["function"].get("name")], ["todo"])
+            self.assertEqual(json.loads("".join(tc["function"].get("arguments") or "" for tc in deltas)), expected)
+            self.assertEqual(len(h.gens()), 2)
 
     def test_an_explicit_min_p_of_zero_reaches_the_engine(self):
         """PR #10138 fork #87 (b): the card's min_p 0.005 is the default only for a request that names none; a request's own min_p=0 (no truncation) is sent as min_p=0.0."""

@@ -45,6 +45,13 @@ Packed INT8 prompt attention gathers adjacent scale and value groups and normali
 heads together. Single-slot verification with all experts
 resident can use vector loads for INT8 attention. `STRATA_TOPK_OLD=1` restores the original default
 scoring and Top-K kernels. `STRATA_SYCL_QSA_CHUNK_DOWN=0` keeps the original attention reader.
+
+AOT builds that target only Battlemage enable faster Qwen4-35B-A3B GGUF prompt projections by default.
+Set `STRATA_SYCL_QWEN4_PROMPT_XMX=0` to restore the previous paths. With all experts resident and
+the sycl-tla headers in the build, the hyper-connection mix also uses block reads.
+The five-layer causal DFlash 2 Q4_0 pack uses an extra 14.06 MiB of VRAM for its XMX context projections.
+If that allocation fails, the drafter retries with the original buffers.
+
 For native BF16 HC projections with the standard oneMKL settings, prompt chunks of at least 256 rows can
 compute the up projection and the residual mix together. Use `STRATA_HC_UPMIX=0` for separate operations.
 For a fully resident single-slot session with automatic prompt buffers, a chunk of at least 256 rows
@@ -335,7 +342,8 @@ writes a different config for an `i915` card, and a 300 MiB VRAM reserve and `--
   kernels that use double were not exercised without them on long contexts or with vision. On the A750 a sampled decode ran at
   12.0 tok/s without the emulation keys against 9.8 with them (median of 4 interleaved pairs).
 - **Prompt GDN recurrence** runs a sub-group kernel on Alchemist (variant 6, `STRATA_GDN_XE`): on by default there, `=0` off, `=1`
-  on any Intel GPU with 16-lane sub-groups. On Battlemage it stays off (-3.5%).
+  on any Intel GPU with 16-lane sub-groups. On Battlemage it stays off (-3.5%). `STRATA_A770_GDN16=1` opts Alchemist q4_lite into the
+  register-QK pair recurrence (variant 8) and the read-only GDN norm decode path; both stay off by default.
 - **Grouped XMX expert launch** (`STRATA_PF_XMX=2`) is the default on Alchemist: the prompt path decodes and multiplies a group of
   experts in one fused launch on the XMX units. `=0` turns it off; `=1` dequantizes first and runs one grouped GEMM per product.
   Battlemage keeps the older path (the same kernels are 7-11% slower there).

@@ -362,6 +362,8 @@ def parser() -> argparse.ArgumentParser:
     bench_run.add_argument("--telemetry-credential-env", default=None)
     bench_run.add_argument("--output", choices=("human", "json"), default="human")
     standard = bench_run.add_argument_group("standard suite (docs/BENCHMARK_PROTOCOL.md)")
+    standard.add_argument("--engine", choices=("strata", "other"), default="strata",
+                          help="N10: 'strata' (default) uses engine timings; 'other' measures any OpenAI-compatible server using client wall-clock timing")
     standard.add_argument("--optional-concurrency", action="store_true",
                           help="also run the optional stage: four short requests released together, three rounds")
     standard.add_argument("--no-start", action="store_true",
@@ -1504,7 +1506,8 @@ def _bench_standard(a: argparse.Namespace, machine: bool) -> int:
                                               declared=declared, plan=plan, engine_log=engine_log, command=command, log=log,
                                               engine_run_log=(run_log, log_start) if proc is not None else None,
                                               reasoning_effort=a.reasoning_effort,
-                                              started_engine=proc is not None, hash_model=not a.skip_model_hash, profile=a.profile)
+                                              started_engine=proc is not None, hash_model=not a.skip_model_hash,
+                                              engine_mode=getattr(a, "engine", "strata"), profile=a.profile)
     finally:
         stop_problem = bench_standard.stop_engine(proc)
         if not isinstance(stop_problem, str):

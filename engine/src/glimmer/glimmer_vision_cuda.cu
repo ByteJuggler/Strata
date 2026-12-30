@@ -278,27 +278,16 @@ void free_scratch_locked() {
     free_attn_scratch_locked();
 }
 
-} // namespace
-
-bool has_cached_weight(const void* cache_key) {
-    if (!cache_key) return false;
-    std::lock_guard<std::mutex> lock(g_vis_mu);
-    return g_wcache.find(cache_key) != g_wcache.end();
-}
-
-bool linear_bf16(const void* cache_key, const uint16_t* w_bf16_host,
-                 int n_in, int n_out, const float* x_host, float* y_host,
-                 int T, bool x_staged) {
-    if (!cache_key || !x_host || !y_host || n_in <= 0 || n_out <= 0 || T <= 0) return false;
-    std::lock_guard<std::mutex> lock(g_vis_mu);
-    (void)cudaSetDevice(0);
-
+// The matrix on the card: kept there while memory allows, else sent into the one reused buffer. nullptr on failure.
+template <class HostRows>
+const uint16_t* card_weight_locked(const void* key, int n_in, int n_out, HostRows&& host_rows) {
     const uint16_t* d_w = nullptr;
-    auto wit = g_wcache.find(cache_key);
+    auto wit = g_wcache.find(key);
     if (wit != g_wcache.end()) {
         d_w = wit->second;
     } else {
-        if (!w_bf16_host) return false;
+        const uint16_t* w_bf16_host = host_rows();
+        if (!w_bf16_host) return nullptr;
         const size_t wn = static_cast<size_t>(n_in) * static_cast<size_t>(n_out);
         const size_t wbytes = wn * sizeof(uint16_t);
         const size_t free_b = query_free_vram();
@@ -306,7 +295,7 @@ bool linear_bf16(const void* cache_key, const uint16_t* w_bf16_host,
             uint16_t* d = nullptr;
             if (cudaMalloc(&d, wbytes) == cudaSuccess) {
                 if (cudaMemcpy(d, w_bf16_host, wbytes, cudaMemcpyHostToDevice) == cudaSuccess) {
-                    wit = g_wcache.emplace(cache_key, d).first;
+                    wit = g_wcache.emplace(key, d).first;
                     d_w = wit->second;
                 } else {
                     (void)cudaFree(d);
@@ -322,16 +311,36 @@ bool linear_bf16(const void* cache_key, const uint16_t* w_bf16_host,
             if (!grow_u16_buf(g_w_stream, g_w_stream_cap, wn, kStreamReserveBytes)) {
                 free_attn_scratch_locked();
                 if (!grow_u16_buf(g_w_stream, g_w_stream_cap, wn, kStreamReserveBytes)) {
-                    return false;
+                    return nullptr;
                 }
             }
             if (cudaMemcpy(g_w_stream, w_bf16_host, wbytes, cudaMemcpyHostToDevice) != cudaSuccess) {
                 (void)cudaGetLastError();
-                return false;
+                return nullptr;
             }
             d_w = g_w_stream;
         }
     }
+    return d_w;
+}
+
+} // namespace
+
+bool has_cached_weight(const void* cache_key) {
+    if (!cache_key) return false;
+    std::lock_guard<std::mutex> lock(g_vis_mu);
+    return g_wcache.find(cache_key) != g_wcache.end();
+}
+
+bool linear_bf16(const void* cache_key, const uint16_t* w_bf16_host,
+                 int n_in, int n_out, const float* x_host, float* y_host,
+                 int T, bool x_staged) {
+    if (!cache_key || !x_host || !y_host || n_in <= 0 || n_out <= 0 || T <= 0) return false;
+    std::lock_guard<std::mutex> lock(g_vis_mu);
+    (void)cudaSetDevice(0);
+
+    const uint16_t* d_w = card_weight_locked(cache_key, n_in, n_out, [&] { return w_bf16_host; });
+    if (!d_w) return false;
 
     // Choose T_chunk so X + Y staging fits safely within available VRAM headroom.
     int t_chunk = T;
@@ -502,6 +511,78 @@ bool attention_heads(const float* q_host, const float* k_host,
     return true;
 }
 
+namespace {
+
+cublasHandle_t g_blas = nullptr;
+
+__global__ void bf16_to_f32(const uint16_t* w, float* out, size_t n) {
+    const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = bf16_u16_to_f32(w[i]);
+}
+
+// y[t][o] = sum_k x[t][k] * w[o][k] in FP32, with `f32` for the expanded matrix; without it the kernel above.
+bool tower_multiply(const uint16_t* w, float* f32, const float* x, float* y, int K, int N, int T) {
+    if (!f32 || (!g_blas && cublasCreate(&g_blas) != CUBLAS_STATUS_SUCCESS)) {
+        bf16_gemm_tiled<<<dim3(static_cast<unsigned>((T + 63) / 64), static_cast<unsigned>((N + 63) / 64)), 256>>>(w, x, y, K, N, T);
+        return true;
+    }
+    const size_t n = static_cast<size_t>(K) * static_cast<size_t>(N);
+    const float one = 1.0f, zero = 0.0f;
+    bf16_to_f32<<<static_cast<unsigned>((n + 255) / 256), 256>>>(w, f32, n);
+    return cublasSgemm(g_blas, CUBLAS_OP_T, CUBLAS_OP_N, N, T, K, &one, f32, K, x, K, &zero, y, N) == CUBLAS_STATUS_SUCCESS;
+}
+constexpr bool kTowerExpands = true;
+
+// One row of scores per block -> its probabilities.
+__global__ void __launch_bounds__(256) tower_softmax(float* scores, int n) {
+    float* row = scores + static_cast<size_t>(blockIdx.x) * static_cast<size_t>(n);
+    __shared__ float red[256];
+    const int tid = static_cast<int>(threadIdx.x);
+    float v = -INFINITY;
+    for (int i = tid; i < n; i += 256) v = fmaxf(v, row[i]);
+    for (const bool sum : {false, true}) {
+        red[tid] = v;
+        __syncthreads();
+        for (int s = 128; s > 0; s >>= 1) {
+            if (tid < s) red[tid] = sum ? red[tid] + red[tid + s] : fmaxf(red[tid], red[tid + s]);
+            __syncthreads();
+        }
+        const float r = red[0];
+        __syncthreads();
+        v = 0.0f;
+        for (int i = tid; i < n; i += 256) {
+            row[i] = sum ? row[i] / r : expf(row[i] - r);
+            v += row[i];
+        }
+    }
+}
+
+// Every head of [P, H] rows, as many queries at a time as `room` floats hold scores for.
+bool tower_attention(const float* q, const float* k, const float* v, float* o, float* scores, size_t room,
+                     int P, int H, int D, int heads, float scale) {
+    const int step = static_cast<int>(std::min<size_t>(static_cast<size_t>(P), room / (static_cast<size_t>(heads) * static_cast<size_t>(P))));
+    if (step < std::min(P, 32) || !g_blas) {
+        attn_heads_kernel<<<dim3(static_cast<unsigned>((P + 31) / 32), static_cast<unsigned>(heads)), 256>>>(q, k, v, o, P, H, D, scale);
+        return true;
+    }
+    const float one = 1.0f, zero = 0.0f;
+    for (int t = 0; t < P; t += step) {
+        const int T = std::min(step, P - t);
+        const size_t at = static_cast<size_t>(t) * static_cast<size_t>(H);
+        const long long each = static_cast<long long>(P) * T;
+        if (cublasSgemmStridedBatched(g_blas, CUBLAS_OP_T, CUBLAS_OP_N, P, T, D, &scale, k, H, D, q + at, H, D,
+                                      &zero, scores, P, each, heads) != CUBLAS_STATUS_SUCCESS) return false;
+        tower_softmax<<<static_cast<unsigned>(heads * T), 256>>>(scores, P);
+        if (cublasSgemmStridedBatched(g_blas, CUBLAS_OP_N, CUBLAS_OP_N, D, T, P, &one, v, H, D, scores, P, each,
+                                      &zero, o + at, H, D, heads) != CUBLAS_STATUS_SUCCESS) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+#include "glimmer_vision_tower.cuh"
+
 void end_image_encode() {
     std::lock_guard<std::mutex> lock(g_vis_mu);
     if (g_used_streaming) {
@@ -519,6 +600,7 @@ void clear_cache() {
         if (kv.second) (void)cudaFree(kv.second);
     }
     g_wcache.clear();
+    if (g_blas) { (void)cublasDestroy(g_blas); g_blas = nullptr; }
     free_scratch_locked();
     g_used_streaming = false;
 }
@@ -890,7 +972,7 @@ __global__ void k_rms_norm_no_weight_f32(float* __restrict__ x, int H, float eps
 __global__ void k_bias_rope2d_transpose_bf16(const uint16_t* __restrict__ in,
                                              const float* __restrict__ bias,
                                              uint16_t* __restrict__ out,
-                                             int T, int grid, int n_head, int head_dim) {
+                                             int T, int grid_w, int n_head, int head_dim) {
     const int half_d = head_dim >> 1;
     const int qtr_d = half_d >> 1;
     const int H = n_head * head_dim;
@@ -905,8 +987,8 @@ __global__ void k_bias_rope2d_transpose_bf16(const uint16_t* __restrict__ in,
     const int hd = static_cast<int>(th % static_cast<size_t>(n_head));
     const int t = static_cast<int>(th / static_cast<size_t>(n_head));
 
-    const float pos_w = static_cast<float>((t % grid) + 1);
-    const float pos_h = static_cast<float>((t / grid) + 1);
+    const float pos_w = static_cast<float>((t % grid_w) + 1);
+    const float pos_h = static_cast<float>((t / grid_w) + 1);
     const float freq = powf(10000.0f, -static_cast<float>(2 * i) / static_cast<float>(half_d));
 
     const size_t src_base = static_cast<size_t>(t) * static_cast<size_t>(H) +
@@ -1055,9 +1137,9 @@ __global__ void k_gelu_bf16(uint16_t* __restrict__ buf, size_t total) {
 __global__ void k_pixel_shuffle_f32_to_bf16(const float* __restrict__ x,
                                             uint16_t* __restrict__ out_bf16,
                                             float* __restrict__ out_f32,
-                                            int grid, int H, int M) {
-    const int nx = grid / M;
-    const int ny = grid / M;
+                                            int grid_w, int grid_h, int H, int M) {
+    const int nx = grid_w / M;
+    const int ny = grid_h / M;
     const int mm = M * M;
     const int merged_dim = mm * H;
     const size_t total = static_cast<size_t>(nx) * static_cast<size_t>(ny) *
@@ -1074,7 +1156,7 @@ __global__ void k_pixel_shuffle_f32_to_bf16(const float* __restrict__ x,
     const int s = dst_col % mm;
     const int dy = s / M;
     const int dx = s % M;
-    const size_t src = (static_cast<size_t>(my * M + dy) * static_cast<size_t>(grid) +
+    const size_t src = (static_cast<size_t>(my * M + dy) * static_cast<size_t>(grid_w) +
                         static_cast<size_t>(mx * M + dx)) * static_cast<size_t>(H) +
                        static_cast<size_t>(c);
     const float val = x[src];
@@ -1368,18 +1450,9 @@ bool ensure_resident_state(const ModelView& model, int cur_dev, const LayerOffse
 
 } // namespace
 
-bool cuda_vision_encode(const ModelView& model, const float* patch_plus_pos_f32, int grid,
+bool cuda_vision_encode(const ModelView& model, const float* patch_plus_pos_f32, int grid_w, int grid_h,
                         VisionGpuMode mode, bool capture_trace,
-                        CudaVisionStatePtr& state, GpuResult& out, std::string& err,
-                        const std::function<bool()>& should_cancel) {
-    auto is_cancelled = [&]() -> bool {
-        if (should_cancel && should_cancel()) {
-            err = "cancelled";
-            return true;
-        }
-        return false;
-    };
-    if (is_cancelled()) return false;
+                        CudaVisionStatePtr& state, GpuResult& out, std::string& err) {
     if (mode == VisionGpuMode::Off) {
         err = "glimmer_vision_cuda: called with VisionGpuMode::Off";
         return false;
@@ -1387,7 +1460,7 @@ bool cuda_vision_encode(const ModelView& model, const float* patch_plus_pos_f32,
     const bool resident = (mode == VisionGpuMode::Resident);
     if (!patch_plus_pos_f32 || !model.layers || model.n_layers <= 0 ||
         model.n_embd <= 0 || model.n_ff <= 0 || model.n_head <= 0 ||
-        model.merge_size <= 0 || model.proj_dim <= 0 || grid <= 0) {
+        model.merge_size <= 0 || model.proj_dim <= 0 || grid_w <= 0 || grid_h <= 0) {
         err = "glimmer_vision_cuda: invalid model or input geometry";
         return false;
     }
@@ -1401,13 +1474,13 @@ bool cuda_vision_encode(const ModelView& model, const float* patch_plus_pos_f32,
     }
     const int head_dim = H / n_head;
     const int M = model.merge_size;
-    if ((grid % M) != 0) {
-        err = "glimmer_vision_cuda: grid must be divisible by merge_size";
+    if ((grid_w % M) != 0 || (grid_h % M) != 0) {
+        err = "glimmer_vision_cuda: grid dimensions must be divisible by merge_size";
         return false;
     }
-    const int T = grid * grid;
-    const int nx = grid / M;
-    const int ny = grid / M;
+    const int T = grid_w * grid_h;
+    const int nx = grid_w / M;
+    const int ny = grid_h / M;
     const int n_tok = nx * ny;
     const int merged_dim = M * M * H;
 
@@ -1601,7 +1674,6 @@ bool cuda_vision_encode(const ModelView& model, const float* patch_plus_pos_f32,
                                     static_cast<size_t>(qtr_d);
 
     for (int l = 0; l < L; ++l) {
-        if (is_cancelled()) return false;
         const uint16_t* lw_base = nullptr;
         const int cur = l & 1;
         if (resident) {
@@ -1654,9 +1726,9 @@ bool cuda_vision_encode(const ModelView& model, const float* patch_plus_pos_f32,
         }
 
         k_bias_rope2d_transpose_bf16<<<grid_for(total_rope_pairs), 256, 0, compute_s>>>(
-            d_q.ptr, d_q_b, d_q_bh.ptr, T, grid, n_head, head_dim);
+            d_q.ptr, d_q_b, d_q_bh.ptr, T, grid_w, n_head, head_dim);
         k_bias_rope2d_transpose_bf16<<<grid_for(total_rope_pairs), 256, 0, compute_s>>>(
-            d_k.ptr, d_k_b, d_k_bh.ptr, T, grid, n_head, head_dim);
+            d_k.ptr, d_k_b, d_k_bh.ptr, T, grid_w, n_head, head_dim);
         k_bias_transpose_bf16<<<grid_for(th_elems), 256, 0, compute_s>>>(
             d_v.ptr, d_v_b, d_v_bh.ptr, T, n_head, head_dim);
 
@@ -1754,12 +1826,11 @@ bool cuda_vision_encode(const ModelView& model, const float* patch_plus_pos_f32,
     if (!d_merged_bf16.alloc(merged_elems, "d_merged_bf16", err)) return false;
     if (capture_trace && !d_merged_f32.alloc(merged_elems, "d_merged_f32", err)) return false;
     k_pixel_shuffle_f32_to_bf16<<<grid_for(merged_elems), 256, 0, compute_s>>>(
-        d_x.ptr, d_merged_bf16.ptr, capture_trace ? d_merged_f32.ptr : nullptr, grid, H, M);
+        d_x.ptr, d_merged_bf16.ptr, capture_trace ? d_merged_f32.ptr : nullptr, grid_w, grid_h, H, M);
     if (capture_trace && !download_f32(out.merged_out, d_merged_f32.ptr, merged_elems, compute_s, "trace_merged", err)) {
         return false;
     }
 
-    if (is_cancelled()) return false;
     // Projector: mm.0 (GELU) -> mm.1 (GELU) -> mm.2 (FP32) -> perception_emb_norm (RMSNorm eps=1e-5)
     const size_t h0_elems = static_cast<size_t>(n_tok) * static_cast<size_t>(model.mm0.n_out);
     const size_t h1_elems = static_cast<size_t>(n_tok) * static_cast<size_t>(model.mm1.n_out);
@@ -1813,12 +1884,12 @@ bool cuda_vision_encode(const ModelView& model, const float* patch_plus_pos_f32,
         std::fprintf(stderr,
                      "[glimmer] vision_gpu (resident %s): grid=%dx%d tokens=%d layers=%d total=%.2f ms (persistent=%.1f MiB)\n",
                      resident_did_upload ? "cold-upload" : "cached",
-                     grid, grid, n_tok, L, total_ms,
+                     grid_w, grid_h, n_tok, L, total_ms,
                      static_cast<double>(state->resident_bytes) / (1024.0 * 1024.0));
     } else {
         std::fprintf(stderr,
                      "[glimmer] vision_gpu (stream-2slot): grid=%dx%d tokens=%d layers=%d total=%.2f ms (transient_layer_buf=%.1f MiB, persistent=0.0 MiB)\n",
-                     grid, grid, n_tok, L, total_ms,
+                     grid_w, grid_h, n_tok, L, total_ms,
                      2.0 * static_cast<double>(layer_bytes) / (1024.0 * 1024.0));
     }
     return true;

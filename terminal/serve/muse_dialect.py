@@ -18,7 +18,9 @@ A literal ` to=...<|message|>` that is not at a channel boundary is text: the di
 from __future__ import annotations
 
 import json
+import math
 import re
+import unicodedata
 
 MSG = "<|message|>"
 EOM, EOT = "<|eom|>", "<|eot|>"
@@ -72,8 +74,8 @@ EFFORT = {"none": "low", "off": "low", "minimal": "low", "disabled": "low", "fal
           "max": "xhigh", "maximum": "xhigh"}
 OFF_KWARGS = {"reasoning_effort": "low"}
 # What closes the reasoning channel and opens the answer channel when its budget is spent.
-WRAP_UP = EOM + LEAD + "user" + MSG
-WRAP_UP_SHORT = WRAP_UP
+WRAP_UP = EOM + _START + LEAD + "user" + MSG
+WRAP_UP_SHORT = EOM + LEAD + "user" + MSG
 
 
 def effort_kwargs(value) -> dict:
@@ -247,9 +249,19 @@ def _coerced(value: str, want: str | None):
             return json.loads(text)
         except ValueError:
             return value
-    if want in ("number", "integer"):
+    if want == "integer":
         try:
-            return int(text) if want == "integer" else float(text)
+            return int(text)
+        except ValueError:
+            return value
+    if want == "number":
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        try:
+            n = float(text)
+            return n if math.isfinite(n) else value
         except ValueError:
             return value
     return _typed(value)
@@ -309,6 +321,39 @@ def _params(inner: str, types: dict | None = None, *, is_string=None, tool_name:
     return out
 
 
+def _lookup_tool_types(types: dict | None, name: str) -> dict | None:
+    """#10785: look up a tool's parameter types with exact-name priority and unambiguous Unicode Cf normalization."""
+    if not types or not isinstance(name, str):
+        return None
+    if name in types:
+        return types[name]
+    if not any(unicodedata.category(ch) == "Cf" for ch in name):
+        return None
+    stripped = "".join(ch for ch in name if unicodedata.category(ch) != "Cf")
+    cands = [stripped]
+    for sep in (".", "_", " "):
+        parts: list[str] = []
+        in_cf = False
+        for ch in name:
+            if unicodedata.category(ch) == "Cf":
+                if not in_cf:
+                    parts.append(sep)
+                    in_cf = True
+            else:
+                parts.append(ch)
+                in_cf = False
+        cand = "".join(parts)
+        if cand not in cands:
+            cands.append(cand)
+    matched: list[dict] = []
+    for cand in cands:
+        if cand in types:
+            schema = types[cand]
+            if not any(m is schema for m in matched):
+                matched.append(schema)
+    return matched[0] if len(matched) == 1 else None
+
+
 def calls_in(block: str, types_or_is_string=None) -> list[str]:
     """Every call the block spells, in order, as the XML call texts OutputParser reads. Each opener (`<atem:invoke`,
     `<function=F`, `<function name=F`) takes the text up to the next opener, so whichever spelling of parameters follows is
@@ -324,9 +369,38 @@ def calls_in(block: str, types_or_is_string=None) -> list[str]:
         name = next(g for g in m.groups() if g)
         inner = block[m.end(): ms[i + 1].start() if i + 1 < len(ms) else len(block)]
         closes = _CLOSES_ATEM if m.group(1) is not None else _CLOSES_FUNC
-        if not any(c in inner for c in closes):
+        inner_scanned = list(_scan(inner))
+        inner_spans = [(a, b) for a, b, _, _, _ in inner_scanned]
+        close_pos = -1
+        for c in closes:
+            j = inner.find(c)
+            while j >= 0 and any(a <= j < b for a, b in inner_spans):
+                j = inner.find(c, j + 1)
+            if j >= 0 and (close_pos < 0 or j < close_pos):
+                close_pos = j
+        if close_pos < 0:
+            # #11397: Muse-Glimmer sometimes stops right after complete JSON of the last ATEM parameter without closing tags.
+            # Recover ONLY when at least one parameter exists and the trailing JSON value closes cleanly at end-of-block.
+            tail_inner = inner.strip()
+            if m.group(1) is not None and inner_scanned and tail_inner.endswith(("}", "]")):
+                last_s, _last_e, _last_k, last_v, last_closed = inner_scanned[-1]
+                if not last_closed:
+                    cand_val = last_v.strip()
+                    if cand_val.startswith(("{", "[")):
+                        try:
+                            json.loads(cand_val)
+                            close_pos = len(inner)
+                        except ValueError:
+                            pass
+                else:
+                    close_pos = len(inner)
+        if close_pos < 0:
             continue                                          # incomplete invocation: text, never a call
-        params = _params(inner, (types or {}).get(name.strip()), is_string=is_string, tool_name=name.strip())
+        body_inner = inner[:close_pos]
+        has_param = any((closed and b <= close_pos) or (close_pos == len(inner) and b <= close_pos) for _, b, _, _, closed in inner_scanned)
+        if not has_param and body_inner.strip():
+            continue                                          # #11237: plain-text body with no parameter or <arguments> block is prose XML, not a tool call
+        params = _params(body_inner, _lookup_tool_types(types, name.strip()), is_string=is_string, tool_name=name.strip())
         out.append(call_text(name, json.dumps(params, ensure_ascii=False)))
     return out
 
@@ -379,9 +453,10 @@ def _header_ok(b: str) -> bool:
 class MuseDialect:
     """Stateful: one per reply."""
 
-    def __init__(self, tools=None):
+    def __init__(self, tools=None, *, parse_tools: bool = True):
         self.is_string = tools if callable(tools) else None
         self.types = {} if callable(tools) else tool_types(tools)
+        self.parse_tools = parse_tools
         self.state = "lead"          # lead | reasoning | content | tool | end
         self.buf = ""
         self.recipient = ""
@@ -540,7 +615,7 @@ class MuseDialect:
                 self.buf = self.buf[i + len(MSG):]
                 self.recipient = hm.group(1).strip().strip("\"'")
                 self.state = ("reasoning" if self.recipient == "self" else
-                              "tool" if self.recipient and self.recipient not in ("user", "commentary") else "content")
+                              "tool" if (self.parse_tools and self.recipient and self.recipient not in ("user", "commentary")) else "content")
                 self._reset_content_state()
                 return True
             # `<|message|>` appeared after non-header prose: stay in content mode without stripping it.
@@ -548,21 +623,24 @@ class MuseDialect:
             return True
         if len(self.buf) <= MAX_HEADER and _header_ok(self.buf):
             return False                                     # the header is still arriving
-        if _earliest(self.buf, (TOOL_OPEN, CALLS_OPEN))[1] is not None:
-            self.state = "content"                           # no header but a call: the content pass reads it
-            return True
-        bare = _OPENS.search(self.buf)
-        if bare is not None:                                 # ... and so does a bare function opener
-            if bare.start():
-                self._emit_content(out, self.buf[:bare.start()])
-                self.buf = self.buf[bare.start():]
+        if self.parse_tools:
+            if _earliest(self.buf, (TOOL_OPEN, CALLS_OPEN))[1] is not None:
+                self.state = "content"                           # no header but a call: the content pass reads it
                 return True
-            self.state = "content"
-            return True
-        cut = _hold(self.buf, (MSG, EOM, EOT, TOOL_OPEN, CALLS_OPEN))
-        bcut = _hold_opener(self.buf)
-        if bcut >= 0 and (cut < 0 or bcut < cut):
-            cut = bcut
+            bare = _OPENS.search(self.buf)
+            if bare is not None:                                 # ... and so does a bare function opener
+                if bare.start():
+                    self._emit_content(out, self.buf[:bare.start()])
+                    self.buf = self.buf[bare.start():]
+                    return True
+                self.state = "content"
+                return True
+            cut = _hold(self.buf, (MSG, EOM, EOT, TOOL_OPEN, CALLS_OPEN))
+            bcut = _hold_opener(self.buf)
+            if bcut >= 0 and (cut < 0 or bcut < cut):
+                cut = bcut
+        else:
+            cut = _hold(self.buf, (MSG, EOM, EOT))
         if cut >= 0:
             if cut:
                 self._emit_content(out, self.buf[:cut])
@@ -706,6 +784,8 @@ class MuseDialect:
         and rejected calls emit as 'literal' so frontend recovery never executes them."""
         if not self.buf:
             return False
+        if not self.parse_tools:
+            return self._pass(out, "content", (EOM, EOT))
         fence = "```"
         # Channel boundary ends any open example region.
         if self._in_fence:
