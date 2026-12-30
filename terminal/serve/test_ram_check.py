@@ -25,7 +25,8 @@ LINE = ("strata generate: not enough RAM for the expert arena (it needs 39.97 Gi
 
 class Mode(unittest.TestCase):
     def test_default_config_and_flag(self):
-        self.assertEqual(rc.resolve_mode(None, {}), "warn")
+        self.assertEqual(rc.resolve_mode(None, {}), "off")        # opt-in
+        self.assertEqual(rc.MODE, "off")
         self.assertEqual(rc.resolve_mode(None, {"ram_check": "ask"}), "ask")
         self.assertEqual(rc.resolve_mode("off", {"ram_check": "ask"}), "off")   # the flag wins
 
@@ -267,7 +268,7 @@ class NarratorAndHealth(unittest.TestCase):
             done, found = threading.Event(), {}
             t = threading.Thread(target=server.narrate_start, args=(str(log), 0, [], done),
                                  kwargs={"heartbeat": 999, "found": found}, daemon=True)
-            with redirect_stdout(io.StringIO()):
+            with mock.patch.object(rc, "MODE", "warn"), redirect_stdout(io.StringIO()):
                 t.start()
                 with open(log, "a", encoding="utf-8") as f:
                     f.write(LINE + "\n")

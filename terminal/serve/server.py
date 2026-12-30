@@ -13820,7 +13820,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                     help="opt in to low-rate engine decode-window samples for /v1/telemetry")
     ap.add_argument("--ram-check", choices=ram_check.MODES, default=None,
                     help="when free RAM is too little for the model's experts (the engine then reads them from the model "
-                         "files, slower): warn (default), ask in a console window, or off; also \"ram_check\" in the config")
+                         "files, slower): warn, ask in a console window, or off (default); also \"ram_check\" in the config")
     ap.add_argument("--offline", action="store_true",
                     help="do not fetch remote image URLs or start MCP/tool subprocesses")
     ap.add_argument("--gpu", help="the GPU to run on, as nvidia-smi numbers them, or several for a layer split "
