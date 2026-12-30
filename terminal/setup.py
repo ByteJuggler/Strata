@@ -18263,9 +18263,10 @@ def main() -> int:
             say("  It changes how the model answers: its package describes it as a refusal-direction projection (the")
             say("  model declines far fewer requests). Off unless you choose it; when on, the web app can switch it off")
             say("  per chat. Details: data/experimental-speed-projection/README.md")
-            had = prev.get("esp") not in (None, "off")
-            esp_choice = (prev["esp"] if had else "on") if ask("Turn on the experimental speed projection?", ["y", "n"],
-                                                              "y" if had else "n", a.yes) == "y" else "off"
+            # Only the bundled projection is remembered here.  A control vector of the person's own reads as a path (it uses
+            # the same engine option): it is theirs, not an answer to this question, and carry_user_args keeps it.
+            esp_choice = "on" if ask("Turn on the experimental speed projection?", ["y", "n"],
+                                     "y" if prev.get("esp") == "on" else "n", a.yes) == "y" else "off"
         if esp_choice.lower() not in ("off", "no", "n", "0"):
             esp = ESP_VECTOR if esp_choice.lower() in ("on", "yes", "y", "1") else Path(esp_choice).expanduser().resolve()
             if not esp.is_file():
