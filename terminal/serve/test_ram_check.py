@@ -3,8 +3,6 @@ import io
 import os
 import sys
 import tempfile
-import threading
-import time
 import types
 import unittest
 from contextlib import redirect_stdout
@@ -260,38 +258,30 @@ class StartCheckingRam(unittest.TestCase):
             self.assertIn("SLOWER MODE", out)
 
 
+class OneRound:
+    """The narrator's `done` event without the clock: it reads the log once, then the start is over."""
+
+    def __init__(self):
+        self.over = iter((False, True))
+
+    def wait(self, timeout=None):
+        return next(self.over)
+
+
 class NarratorAndHealth(unittest.TestCase):
-    def test_the_narrator_keeps_the_fallback(self):
+    def narrate(self, mode):
         with tempfile.TemporaryDirectory() as d:
-            log = Path(d) / "e.log"
-            log.write_text("", encoding="utf-8")
-            done, found = threading.Event(), {}
-            t = threading.Thread(target=server.narrate_start, args=(str(log), 0, [], done),
-                                 kwargs={"heartbeat": 999, "found": found}, daemon=True)
-            with mock.patch.object(rc, "MODE", "warn"), redirect_stdout(io.StringIO()):
-                t.start()
-                with open(log, "a", encoding="utf-8") as f:
-                    f.write(LINE + "\n")
-                deadline = time.time() + 10
-                while "ram_fallback" not in found and time.time() < deadline:
-                    time.sleep(0.1)
-                done.set()
-                t.join(5)
-            self.assertEqual(found["ram_fallback"]["available_gib"], 39.27)
+            log, found = Path(d) / "e.log", {}
+            log.write_text(LINE + "\n", encoding="utf-8")
+            with mock.patch.object(rc, "MODE", mode), redirect_stdout(io.StringIO()):
+                server.narrate_start(str(log), 0, [], OneRound(), heartbeat=999, found=found)
+        return found
+
+    def test_the_narrator_keeps_the_fallback(self):
+        self.assertEqual(self.narrate("warn")["ram_fallback"]["available_gib"], 39.27)
 
     def test_off_keeps_nothing(self):
-        with tempfile.TemporaryDirectory() as d:
-            log = Path(d) / "e.log"
-            log.write_text(LINE + "\n", encoding="utf-8")
-            done, found = threading.Event(), {}
-            with mock.patch.object(rc, "MODE", "off"), redirect_stdout(io.StringIO()):
-                t = threading.Thread(target=server.narrate_start, args=(str(log), 0, [], done),
-                                     kwargs={"heartbeat": 999, "found": found}, daemon=True)
-                t.start()
-                time.sleep(1.5)
-                done.set()
-                t.join(5)
-            self.assertEqual(found, {})
+        self.assertEqual(self.narrate("off"), {})
 
     def test_service_reports_it_only_when_there(self):
         fb = server.Service.ram_fallback
