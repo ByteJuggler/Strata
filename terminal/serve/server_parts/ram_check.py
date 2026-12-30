@@ -1,13 +1,14 @@
-"""The RAM check at start (`--ram-check warn|ask|off`, or "ram_check" in strata-<model>.json): say, before the engine
+"""The RAM check at start (`--ram-check off|warn|ask`, or "ram_check" in strata-<model>.json): say, before the engine
 loads and again once it has, when the PC has too little free RAM for the model's experts.
 
 Why: when the engine cannot get the RAM for its expert arena it does not fail. It reads the experts from the model files
 instead, like --mmap-experts (generate.cpp, #4846 and #5327), and says so in one line of its log. The answers are the same,
 but prompts and decode can be several times slower, and the start looks normal. Measured on one PC (RTX 3090 24 GB,
 Ryzen 5 5600X, 64 GB RAM, engine 0.1.63, Qwen3.8-Flash-Next IQ3_XXS at 262,144 context): with a browser holding about
-55 GB, 11.9 GiB was free for a 40.0 GiB arena and long prompts read at a few hundred tokens a second; with the browser
-closed the same config read a 16K prompt at 2,480 tok/s. Nothing in the server window said why. Free RAM changes from day
-to day on a desktop PC, so a config that was fine yesterday can be slow today without any change to it.
+55 GB, 11.9 GiB was free for a 40.0 GiB arena and a 1,550-token answer came at 28 tok/s; with the browser closed and the
+experts in RAM, the same config's short chats ran at a median of 92 tok/s (other prompts, 100 tokens each). Nothing in the
+server window said why. Free RAM changes from day to day on a desktop PC, so a config that was fine yesterday can be slow
+today without any change to it.
 
 What it does:
 - before the start (the pack says how many bytes of experts the arena needs: the "total" of native_experts.txt, or the
@@ -15,8 +16,8 @@ What it does:
   "tight" (the arena may still not fit beside the K/V and buffers the engine pins too);
 - after the start: the engine's own "not enough RAM for the expert arena" line, which is the final word;
 - each time it names the three programs holding the most memory, since that is what a person can close;
-- "ask" (opt-in) also asks, but only when the server runs in a console window (stdin is a terminal), and goes on by itself
-  after 60 seconds so a start nobody watches never waits forever. "warn" (the default) only prints. "off" says nothing.
+- "warn" only prints. "ask" also asks, but only when the server runs in a console window (stdin is a terminal), and goes on by itself
+  after 60 seconds so a start nobody watches never waits forever. "off" (the default: the check is opt-in) says nothing.
 
 None of this changes what the engine does: it starts with the same arguments either way. A config with --mmap-experts,
 --resident-experts, --resident-budget-gib or --shared-expert-arena chose another source for its experts and is not checked.
@@ -30,7 +31,7 @@ import time
 from pathlib import Path
 
 MODES = ("warn", "ask", "off")
-DEFAULT_MODE = "warn"
+DEFAULT_MODE = "off"             # opt-in: without the flag or the config key a start is as it was before the check
 MODE = DEFAULT_MODE              # this server's mode, set once by serve.server._main ("off": the fact is not kept either)
 TIGHT_MARGIN = 4 * 2**30        # beside the arena: the pinned K/V (3 GiB at 262K int8 here), staging buffers, headroom
 ASK_TIMEOUT_S = 60.0
@@ -43,7 +44,7 @@ _ENGINE_NUMBERS = re.compile(r"needs (?P<need>[\d.]+) GiB and (?P<avail>[\d.]+) 
 
 
 def resolve_mode(cli: str | None, cfg: dict) -> str:
-    """The flag wins over the config's "ram_check"; neither: warn.  ValueError for a value that is not a mode."""
+    """The flag wins over the config's "ram_check"; neither: off.  ValueError for a value that is not a mode."""
     v = cli if cli is not None else cfg.get("ram_check", DEFAULT_MODE)
     if v not in MODES:
         raise ValueError(f'"ram_check" must be one of {", ".join(MODES)} (it is {v!r})')
