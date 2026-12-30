@@ -272,5 +272,9 @@
   "sidebar.importFailedText": "Ce fichier ne contient aucun échange de conversation. Choisissez un fichier enregistré avec « Enregistrer cette conversation en Markdown ».",
   "chat.finishFromThinking": "Répondre à partir de cette réflexion",
   "chat.finishFromThinkingTitle": "Rédige une réponse à partir de ce que le modèle avait trouvé avant que vous ne l’arrêtiez. Il ne réfléchit pas davantage.",
-  "chat.fromStoppedThinking": "réponse tirée de la réflexion arrêtée"
+  "chat.fromStoppedThinking": "réponse tirée de la réflexion arrêtée",
+  "ram.fallbackNums": " (il faut {need} Gio, {free} Gio étaient libres)",
+  "ram.fallbackTitle": "Mode plus lent : pas assez de mémoire vive libre",
+  "ram.fallbackText": "Les experts du modèle sont lus depuis ses fichiers au lieu de la mémoire vive{nums} : les réponses peuvent être plusieurs fois plus lentes. Fermez les programmes inutiles et redémarrez le modèle.",
+  "ram.dismiss": "OK"
 }

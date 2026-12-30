@@ -168,6 +168,17 @@ async function loadHealth() {
     if (health.family === "inkling2" && typeof settings !== "undefined" && !(store.get("sampling", {}) || {}).thinking) settings.thinking = "low";
     renderEmptyChat();
     syncThinkingUI();
+    // the RAM check (serve/server_parts/ram_check.py): the engine reads its experts from the model files for want of RAM,
+    // so prompts and answers can be several times slower.  The server window says so at the start; this says it here too,
+    // for whoever only looks at the page.  Shown for two minutes or until dismissed.
+    const rf = health.ram_fallback;
+    if (rf) {
+      const nums = rf.need_gib != null ? tr("ram.fallbackNums", " (it needs {need} GiB, {free} GiB was free)",
+        {need: Number(rf.need_gib).toFixed(1), free: Number(rf.available_gib).toFixed(1)}) : "";
+      toast("warn", tr("ram.fallbackTitle", "Slower mode: not enough free RAM"),
+        tr("ram.fallbackText", "The model's experts are read from its files instead of RAM{nums}, so replies can be several times slower. Close programs you don't need and start the model again.", {nums}),
+        120000, {label: tr("ram.dismiss", "OK"), run: () => {}});
+    }
     $("tab-btn-images").hidden = !health.image_generation;
     if (location.hash === "#images" && health.image_generation) showTab("images");
     StrataExperts.init({headers, timeStr});

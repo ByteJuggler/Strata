@@ -257,5 +257,9 @@
   "sidebar.importFailedText": "이 파일에는 채팅 내용이 없습니다. '이 채팅을 Markdown으로 저장'으로 저장한 파일을 고르세요.",
   "chat.finishFromThinking": "이 생각으로 답하기",
   "chat.finishFromThinkingTitle": "멈추기 전까지 모델이 생각해 낸 내용으로 답을 씁니다. 더 생각하지 않습니다.",
-  "chat.fromStoppedThinking": "멈춘 생각에서 나온 답변"
+  "chat.fromStoppedThinking": "멈춘 생각에서 나온 답변",
+  "ram.fallbackNums": " (필요 {need} GiB, 여유 {free} GiB)",
+  "ram.fallbackTitle": "느린 모드: 여유 RAM 부족",
+  "ram.fallbackText": "모델의 전문가를 RAM 대신 파일에서 읽고 있습니다{nums}. 그래서 응답이 몇 배 느려질 수 있습니다. 필요 없는 프로그램을 닫고 모델을 다시 시작하세요.",
+  "ram.dismiss": "확인"
 }

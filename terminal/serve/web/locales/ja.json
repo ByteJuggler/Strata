@@ -257,5 +257,9 @@
   "sidebar.importFailedText": "このファイルにはチャットのやり取りがありません。「このチャットを Markdown で保存」で保存したファイルを選んでください。",
   "chat.finishFromThinking": "この思考から回答する",
   "chat.finishFromThinkingTitle": "停止する前にモデルが考えた内容から回答を書きます。これ以上は考えません。",
-  "chat.fromStoppedThinking": "停止した思考からの回答"
+  "chat.fromStoppedThinking": "停止した思考からの回答",
+  "ram.fallbackNums": "（必要 {need} GiB、空き {free} GiB）",
+  "ram.fallbackTitle": "低速モード：空きメモリが不足しています",
+  "ram.fallbackText": "モデルのエキスパートを RAM ではなくファイルから読み込んでいます{nums}。そのため応答が数倍遅くなることがあります。不要なプログラムを閉じて、モデルを再起動してください。",
+  "ram.dismiss": "OK"
 }
