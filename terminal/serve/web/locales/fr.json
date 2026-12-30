@@ -375,7 +375,7 @@
   "chat.rateNote": "Le débit affiché dans la conversation inclut le temps d’attente des outils.",
   "draft.enable": "Ouvrir ce brouillon active les discussions enregistrées.",
   "ram.fallbackNums": " (il faut {need} Gio, {free} Gio étaient libres)",
-  "ram.fallbackTitle": "Mode plus lent : pas assez de mémoire vive libre",
-  "ram.fallbackText": "Les experts du modèle sont lus depuis ses fichiers au lieu de la mémoire vive{nums} : les réponses peuvent être plusieurs fois plus lentes. Fermez les programmes inutiles et redémarrez le modèle.",
+  "ram.fallbackTitle": "Mode plus lent : pas assez de mémoire vive libre",
+  "ram.fallbackText": "Les experts du modèle sont lus depuis ses fichiers au lieu de la mémoire vive{nums} : les réponses peuvent être plusieurs fois plus lentes. Fermez les programmes inutiles et redémarrez le modèle.",
   "ram.dismiss": "OK"
 }
