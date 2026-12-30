@@ -1503,8 +1503,8 @@ def _bench_standard(a: argparse.Namespace, machine: bool) -> int:
             doc, out_dir = bench_standard.run(target, out, out_root=out_root, optional_concurrency=a.optional_concurrency,
                                               declared=declared, plan=plan, engine_log=engine_log, command=command, log=log,
                                               engine_run_log=(run_log, log_start) if proc is not None else None,
-                                              started_engine=proc is not None, hash_model=not a.skip_model_hash, profile=a.profile,
-                                              reasoning_effort=a.reasoning_effort)
+                                              reasoning_effort=a.reasoning_effort,
+                                              started_engine=proc is not None, hash_model=not a.skip_model_hash, profile=a.profile)
     finally:
         stop_problem = bench_standard.stop_engine(proc)
         if not isinstance(stop_problem, str):
