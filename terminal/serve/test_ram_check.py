@@ -68,11 +68,12 @@ class Classify(unittest.TestCase):
         need = 40 * GiB
         self.assertEqual(rc.classify(need, 39 * GiB), "short")
         self.assertEqual(rc.classify(need, 42 * GiB), "tight")
-        self.assertEqual(rc.classify(need, 46 * GiB), "ok")
+        self.assertEqual(rc.classify(need, int(45.2 * GiB)), "tight")    # measured: this start fell back
+        self.assertEqual(rc.classify(need, 48 * GiB), "ok")
 
     def test_messages(self):
         top = [("chrome", 55_000_000_000, 316), ("vmmemWSL", 8_000_000_000, 1)]
-        self.assertIsNone(rc.before_start_message("ok", 40 * GiB, 46 * GiB, top))
+        self.assertIsNone(rc.before_start_message("ok", 40 * GiB, 50 * GiB, top))
         short = rc.before_start_message("short", 40 * GiB, 12 * GiB, top)
         self.assertIn("28.0 GiB short", short)
         self.assertIn("chrome 55.0 GB (316 processes), vmmemWSL 8.0 GB", short)
@@ -209,7 +210,7 @@ class StartCheckingRam(unittest.TestCase):
         self.assertIn("chrome", out)
 
     def test_enough_ram_prints_nothing(self):
-        eng, err, n, asked, out = self.run_start("ask", 46 * GiB, [FakeEngine()])
+        eng, err, n, asked, out = self.run_start("ask", 50 * GiB, [FakeEngine()])
         self.assertEqual((n, asked, out), (1, [], ""))
 
     def test_off_and_lazy_check_nothing(self):
@@ -255,7 +256,7 @@ class StartCheckingRam(unittest.TestCase):
             log.write_text(LINE + "\n", encoding="utf-8")
             e = FakeEngine()
             with mock.patch.dict(self.CFG, {"log": str(log)}):
-                eng, err, n, asked, out = self.run_start("warn", 46 * GiB, [e])
+                eng, err, n, asked, out = self.run_start("warn", 50 * GiB, [e])
             self.assertEqual(e.start_notes["ram_fallback"]["need_gib"], 39.97)
             self.assertIn("SLOWER MODE", out)
 
