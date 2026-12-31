@@ -1,6 +1,8 @@
 """The RAM check at start (serve/server_parts/ram_check.py, serve.server.start_checking_ram): no GPU, no engine."""
 import io
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import types
@@ -66,11 +68,12 @@ class Classify(unittest.TestCase):
         need = 40 * GiB
         self.assertEqual(rc.classify(need, 39 * GiB), "short")
         self.assertEqual(rc.classify(need, 42 * GiB), "tight")
-        self.assertEqual(rc.classify(need, 46 * GiB), "ok")
+        self.assertEqual(rc.classify(need, int(45.2 * GiB)), "tight")    # measured: this start fell back
+        self.assertEqual(rc.classify(need, 48 * GiB), "ok")
 
     def test_messages(self):
         top = [("chrome", 55_000_000_000, 316), ("vmmemWSL", 8_000_000_000, 1)]
-        self.assertIsNone(rc.before_start_message("ok", 40 * GiB, 46 * GiB, top))
+        self.assertIsNone(rc.before_start_message("ok", 40 * GiB, 50 * GiB, top))
         short = rc.before_start_message("short", 40 * GiB, 12 * GiB, top)
         self.assertIn("28.0 GiB short", short)
         self.assertIn("chrome 55.0 GB (316 processes), vmmemWSL 8.0 GB", short)
@@ -207,7 +210,7 @@ class StartCheckingRam(unittest.TestCase):
         self.assertIn("chrome", out)
 
     def test_enough_ram_prints_nothing(self):
-        eng, err, n, asked, out = self.run_start("ask", 46 * GiB, [FakeEngine()])
+        eng, err, n, asked, out = self.run_start("ask", 50 * GiB, [FakeEngine()])
         self.assertEqual((n, asked, out), (1, [], ""))
 
     def test_off_and_lazy_check_nothing(self):
@@ -253,9 +256,77 @@ class StartCheckingRam(unittest.TestCase):
             log.write_text(LINE + "\n", encoding="utf-8")
             e = FakeEngine()
             with mock.patch.dict(self.CFG, {"log": str(log)}):
-                eng, err, n, asked, out = self.run_start("warn", 46 * GiB, [e])
+                eng, err, n, asked, out = self.run_start("warn", 50 * GiB, [e])
             self.assertEqual(e.start_notes["ram_fallback"]["need_gib"], 39.97)
             self.assertIn("SLOWER MODE", out)
+
+
+# Runs in a console of its own (AtARealConsole): only the engine, the RAM numbers and the length of the wait are made up.
+CONSOLE_CHILD = r"""
+import sys
+import time
+from unittest import mock
+sys.path.insert(0, sys.argv[1])
+from serve import server
+from serve.server_parts import ram_check as rc
+from serve.test_ram_check import FakeEngine, GiB, LINE
+real_ask, fell_back = rc.ask, rc.parse_engine_line(LINE)
+
+def case(name, engines, wait=20, free=12):
+    print("CASE", name, flush=True)
+    left = list(engines)
+    with mock.patch.object(rc, "MODE", "ask"), mock.patch.object(rc, "arena_bytes", return_value=40 * GiB), \
+            mock.patch.object(rc, "available_bytes", return_value=free * GiB), mock.patch.object(rc, "top_programs", return_value=[]), \
+            mock.patch.object(rc, "ask", side_effect=lambda *a, **k: real_ask(*a, **k, timeout=wait)), \
+            mock.patch.object(server, "start_engine_or_fallback", side_effect=lambda *a, **k: left.pop(0)):
+        try:
+            server.start_checking_ram({"args": [], "log": None}, "strata", None, {}, False, None)
+            end = "ready"
+        except SystemExit as e:
+            end = str(e).split(":")[0]
+    print("RESULT", name, "|", end, "| starts", len(engines) - len(left), "| closed", sum(e.closed for e in engines), flush=True)
+
+print("console", rc.interactive(), flush=True)
+case("enter", [FakeEngine()])
+t0 = time.monotonic()
+case("silent", [FakeEngine()], wait=1)
+print(f"WAITED {time.monotonic() - t0:.2f}", flush=True)
+case("retry", [FakeEngine(fell_back), FakeEngine()])
+case("quit", [FakeEngine(fell_back)], free=42)
+case("continue", [FakeEngine(fell_back)], free=42)
+"""
+
+
+class AtARealConsole(unittest.TestCase):
+    """The questions as a person meets them: a real console (a pty; ConPTY on Windows) and typed keys, through the real
+    interactive(), ask() and _read_line(), which the tests above replace."""
+
+    def test_the_questions_are_asked_and_the_keys_are_read(self):
+        root = Path(__file__).resolve().parents[1]
+        drive = root / "tests" / "terminal" / "pty_drive.py"
+        with tempfile.TemporaryDirectory() as d:
+            child = Path(d) / "child.py"
+            child.write_text(CONSOLE_CHILD, encoding="utf-8")
+            r = subprocess.run([sys.executable, str(drive), "--timeout", "90",
+                                "--answer", r"CASE enter[\s\S]*\[y/N\]=>",
+                                "--answer", r"CASE retry[\s\S]*\[y/N\]=>y", "--answer", r"\[C/r/q\]=>r", "--answer", r"\[y/N\]=>y",
+                                "--answer", r"CASE quit[\s\S]*\[C/r/q\]=>q",
+                                "--answer", r"CASE continue[\s\S]*\[C/r/q\]=>",
+                                "--", sys.executable, str(child), str(root)],
+                               capture_output=True, encoding="utf-8", timeout=120, stdin=subprocess.DEVNULL)
+        shown = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, shown)
+        self.assertIn("unanswered: []", shown)
+        self.assertIn("console True", shown)
+        self.assertIn("no answer in 1 s: going on", shown)
+        waited = float(re.search(r"WAITED ([\d.]+)", shown)[1])
+        self.assertTrue(1 <= waited < 5, waited)         # the wait is 1 s here (60 s for a person); 5 allows for a busy PC
+        self.assertEqual(re.findall(r"RESULT (\w+) \| ([^|]+) \| starts (\d) \| closed (\d)", shown), [
+            ("enter", "[strata] not started", "0", "0"),
+            ("silent", "ready", "1", "0"),
+            ("retry", "ready", "2", "1"),
+            ("quit", "[strata] stopped", "1", "1"),
+            ("continue", "ready", "1", "0")], shown)
 
 
 class OneRound:

@@ -33,7 +33,10 @@ from pathlib import Path
 MODES = ("warn", "ask", "off")
 DEFAULT_MODE = "off"             # opt-in: without the flag or the config key a start is as it was before the check
 MODE = DEFAULT_MODE              # this server's mode, set once by serve.server._main ("off": the fact is not kept either)
-TIGHT_MARGIN = 4 * 2**30        # beside the arena: the pinned K/V (3 GiB at 262K int8 here), staging buffers, headroom
+# Beside the arena: the pinned K/V (3 GiB at 262K int8 here), staging buffers, headroom.  Between this check and the loading of
+# the experts about 5.8 GiB more was taken (Qwen3.8-Flash-Next IQ3_XXS at 262K, RTX 3090, engine 0.1.97): with 4 GiB here a
+# start with 45.2 GiB free for a 40.0 GiB arena got no notice and still fell back; one with 47.0 GiB free fitted.
+TIGHT_MARGIN = 8 * 2**30
 ASK_TIMEOUT_S = 60.0
 NOT_ARENA = ("--mmap-experts", "--resident-experts", "--resident-budget-gib", "--shared-expert-arena")
 _TOTAL = re.compile(r"\btotal (\d+)")
